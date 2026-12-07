@@ -1,0 +1,1836 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Alert,
+  Image,
+  Linking,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+  DeviceEventEmitter,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { WebView } from 'react-native-webview';
+import { AccountAvatarButton } from '../components/AccountAvatarButton';
+import { GoogleSignInButton } from '../components/OAuthButtons';
+import { useAuth } from '../context/AuthContext';
+import { usePlayer } from '../context/PlayerContext';
+import {
+  fetchYouTubePlaylistVideos,
+  searchYouTubeMusic,
+  type YouTubePlaylistItem,
+  type YouTubeVideoItem,
+} from '../services/youtubeApi';
+import { COLORS } from '../theme/colors';
+
+const UntypedWebView: any = WebView;
+
+const APP_REFERER_ORIGIN = 'https://com.pulsebeat.personalplayer';
+
+type YtMoodFilter = 'home' | 'likes' | 'playlists' | 'channels' | 'saved';
+
+interface ActivePlayerMedia {
+  id: string;
+  title: string;
+  subtitle: string;
+  embedUrl: string;
+  url: string;
+  autoPlay?: boolean;
+}
+
+function buildPlayableEmbedUrl(
+  embedUrl: string,
+  autoPlay: boolean,
+  origin: string
+): string {
+  const baseNormalized = embedUrl.replace(
+    'https://www.youtube-nocookie.com/',
+    'https://www.youtube.com/'
+  );
+  const [basePath, rawQuery = ''] = baseNormalized.split('?');
+  const params = new URLSearchParams(rawQuery);
+  params.set('playsinline', '1');
+  params.set('rel', '0');
+  params.set('enablejsapi', '1');
+  params.set('origin', origin);
+  if (autoPlay) {
+    params.set('autoplay', '1');
+  } else {
+    params.delete('autoplay');
+  }
+  return `${basePath}?${params.toString()}`;
+}
+
+function videosToMediaQueue(videos: YouTubeVideoItem[]): ActivePlayerMedia[] {
+  return videos.map((v) => ({
+    id: v.id,
+    title: v.title,
+    subtitle: v.channelTitle,
+    embedUrl: v.embedUrl,
+    url: v.url,
+  }));
+}
+
+function buildYouTubeEmbedHtml(embedUrl: string, autoPlay: boolean): string {
+  const normalized = buildPlayableEmbedUrl(embedUrl, autoPlay, APP_REFERER_ORIGIN);
+  const safeUrl = normalized.replace(/"/g, '&quot;');
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+    iframe { width: 100%; height: 100%; border: 0; }
+  </style>
+</head>
+<body>
+  <iframe
+    id="ytplayer"
+    src="${safeUrl}"
+    referrerpolicy="strict-origin-when-cross-origin"
+    allow="autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    allowfullscreen>
+  </iframe>
+  <script>
+    (function () {
+      var iframe = document.getElementById('ytplayer');
+      var ack = false;
+      var endedSent = false;
+      var shouldAutoPlay = ${autoPlay ? 'true' : 'false'};
+
+      function sendCmd(payload) {
+        if (iframe && iframe.contentWindow) {
+          iframe.contentWindow.postMessage(JSON.stringify(payload), '*');
+        }
+      }
+
+      function registerWidget() {
+        sendCmd({ event: 'listening', id: 1, channel: 'widget' });
+        sendCmd({ event: 'command', func: 'addEventListener', args: ['onStateChange'] });
+      }
+
+      var timer = setInterval(function () {
+        if (ack) { clearInterval(timer); return; }
+        registerWidget();
+      }, 350);
+      setTimeout(function () { clearInterval(timer); }, 10000);
+
+      if (iframe) {
+        iframe.addEventListener('load', registerWidget);
+      }
+
+      window.addEventListener('message', function (ev) {
+        if (typeof ev.data !== 'string') return;
+        try {
+          var d = JSON.parse(ev.data);
+          if (d && (d.event === 'initialDelivery' || d.event === 'infoDelivery' || d.event === 'onReady')) {
+            ack = true;
+            clearInterval(timer);
+            if (shouldAutoPlay && d.event === 'onReady') {
+              sendCmd({ event: 'command', func: 'playVideo', args: [] });
+            }
+          }
+          var isEnded =
+            (d && d.event === 'onStateChange' && d.info === 0) ||
+            (d && d.event === 'infoDelivery' && d.info && d.info.playerState === 0);
+          var playerState = d && d.event === 'onStateChange'
+            ? d.info
+            : d && d.event === 'infoDelivery' && d.info
+              ? d.info.playerState
+              : null;
+          if (typeof playerState === 'number' && window.ReactNativeWebView) {
+            window.ReactNativeWebView.postMessage('YT_STATE:' + playerState);
+          }
+          if (isEnded && !endedSent) {
+            endedSent = true;
+            if (window.ReactNativeWebView) {
+              window.ReactNativeWebView.postMessage('YT_ENDED');
+            }
+          }
+        } catch (e) {}
+      });
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
+  const {
+    accentColor,
+    googleAccessToken,
+    youtubeLikedVideos,
+    youtubeRecommended,
+    youtubePlaylists,
+    youtubeSubscriptions,
+    youtubeLoading,
+    youtubeMixLoading,
+    youtubeError,
+    refreshYouTubeMix,
+    recordYouTubeSeed,
+    openAccountModal,
+  } = useAuth();
+
+  const {
+    onlineBookmarks,
+    addOnlineBookmark,
+    removeOnlineBookmark,
+    pauseForExternalPlayback,
+  } = usePlayer();
+
+  const youtubeBookmarks = useMemo(
+    () => onlineBookmarks.filter((b) => b.platform === 'youtube'),
+    [onlineBookmarks]
+  );
+
+  const youtubeMusicLikes = useMemo(
+    () => youtubeLikedVideos.filter((v) => v.isMusic),
+    [youtubeLikedVideos]
+  );
+
+  const [selectedPlaylist, setSelectedPlaylist] = useState<YouTubePlaylistItem | null>(
+    null
+  );
+  const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
+  const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
+  const [busyInner, setBusyInner] = useState(false);
+
+  const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
+  const [showAllLikes, setShowAllLikes] = useState(false);
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [urlInput, setUrlInput] = useState('');
+  const [titleInput, setTitleInput] = useState('');
+
+  const [activeMedia, setActiveMedia] = useState<ActivePlayerMedia | null>(null);
+  const [hasInitializedPlayer, setHasInitializedPlayer] = useState(false);
+  const [ytQueue, setYtQueue] = useState<ActivePlayerMedia[]>([]);
+  const [ytQueueIndex, setYtQueueIndex] = useState<number>(-1);
+  const [ytQueueSource, setYtQueueSource] = useState<'mix' | 'other'>('other');
+  const [playNonce, setPlayNonce] = useState(0);
+  const [autoPlayNext, setAutoPlayNext] = useState(true);
+  const [isYoutubePlaying, setIsYoutubePlaying] = useState(false);
+  const [hasStartedPlayback, setHasStartedPlayback] = useState(false);
+
+  const webIframeRef = useRef<any>(null);
+  const nativeWebViewRef = useRef<any>(null);
+  const webAckRef = useRef(false);
+  const webRegisterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const endedKeyRef = useRef<string | null>(null);
+  const activeMediaRef = useRef<ActivePlayerMedia | null>(activeMedia);
+  const ytQueueRef = useRef<ActivePlayerMedia[]>(ytQueue);
+  const ytQueueIndexRef = useRef<number>(ytQueueIndex);
+  const ytQueueSourceRef = useRef<'mix' | 'other'>(ytQueueSource);
+  const autoPlayNextRef = useRef<boolean>(autoPlayNext);
+  const playNonceRef = useRef<number>(playNonce);
+
+  useEffect(() => {
+    activeMediaRef.current = activeMedia;
+    ytQueueRef.current = ytQueue;
+    ytQueueIndexRef.current = ytQueueIndex;
+    ytQueueSourceRef.current = ytQueueSource;
+    autoPlayNextRef.current = autoPlayNext;
+    playNonceRef.current = playNonce;
+  }, [activeMedia, autoPlayNext, playNonce, ytQueue, ytQueueIndex, ytQueueSource]);
+
+  useEffect(() => {
+    if (compact || hasInitializedPlayer) return;
+    setHasInitializedPlayer(true);
+    const first = youtubeBookmarks[0];
+    if (first) {
+      setActiveMedia({
+        id: first.id,
+        title: first.title,
+        subtitle: 'YouTube',
+        embedUrl: first.embedUrl,
+        url: first.url,
+        autoPlay: false,
+      });
+    }
+  }, [compact, hasInitializedPlayer, youtubeBookmarks]);
+
+  const sendYouTubeCommand = useCallback((command: 'playVideo' | 'pauseVideo') => {
+    if (Platform.OS === 'web') {
+      webIframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'command', func: command, args: [] }),
+        '*'
+      );
+      return;
+    }
+    nativeWebViewRef.current?.injectJavaScript(
+      `(() => { const f = document.getElementById('ytplayer'); if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({event:'command',func:'${command}',args:[]}), '*'); })(); true;`
+    );
+  }, []);
+
+  useEffect(() => {
+    const subscription = DeviceEventEmitter.addListener('pause-youtube-player', () => {
+      sendYouTubeCommand('pauseVideo');
+      setIsYoutubePlaying(false);
+    });
+    const appStateSubscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        sendYouTubeCommand('pauseVideo');
+        setIsYoutubePlaying(false);
+      }
+    });
+    return () => {
+      subscription.remove();
+      appStateSubscription.remove();
+    };
+  }, [sendYouTubeCommand]);
+
+  const displayedLikes = useMemo(() => {
+    if (showAllLikes || youtubeMusicLikes.length === 0) {
+      return youtubeLikedVideos;
+    }
+    return youtubeMusicLikes;
+  }, [showAllLikes, youtubeLikedVideos, youtubeMusicLikes]);
+
+  const playFromQueue = useCallback(
+    (
+      items: ActivePlayerMedia[],
+      index: number,
+      seed?: string,
+      source: 'mix' | 'other' = 'other'
+    ) => {
+      if (items.length === 0) return;
+      const safeIndex = Math.max(0, Math.min(index, items.length - 1));
+      const target = { ...items[safeIndex], autoPlay: true };
+      pauseForExternalPlayback();
+      endedKeyRef.current = null;
+      webAckRef.current = false;
+      setYtQueue(items);
+      setYtQueueIndex(safeIndex);
+      setYtQueueSource(source);
+      setActiveMedia(target);
+      setHasStartedPlayback(true);
+      setIsYoutubePlaying(false);
+      setPlayNonce((n) => n + 1);
+      if (seed) {
+        recordYouTubeSeed(seed);
+      }
+    },
+    [pauseForExternalPlayback, recordYouTubeSeed]
+  );
+
+  const playNextYoutube = useCallback(async () => {
+    const q = ytQueueRef.current;
+    const idx = ytQueueIndexRef.current;
+    if (q.length === 0) return;
+
+    // When the entire "Para ti" mix finishes, auto-remix and keep playing fresh songs
+    if (ytQueueSourceRef.current === 'mix' && idx >= q.length - 1) {
+      const freshMix = await refreshYouTubeMix(q.map((item) => item.id));
+      if (freshMix.length > 0) {
+        const nextQueue = videosToMediaQueue(freshMix);
+        const firstNew = { ...nextQueue[0], autoPlay: true };
+        pauseForExternalPlayback();
+        endedKeyRef.current = null;
+        webAckRef.current = false;
+        setYtQueue(nextQueue);
+        setYtQueueIndex(0);
+        setYtQueueSource('mix');
+        setActiveMedia(firstNew);
+        setHasStartedPlayback(true);
+        setIsYoutubePlaying(false);
+        setPlayNonce((n) => n + 1);
+        return;
+      }
+    }
+
+    const nextIdx = (idx + 1) % q.length;
+    const nextItem = { ...q[nextIdx], autoPlay: true };
+    pauseForExternalPlayback();
+    endedKeyRef.current = null;
+    webAckRef.current = false;
+    setYtQueueIndex(nextIdx);
+    setActiveMedia(nextItem);
+    setHasStartedPlayback(true);
+    setIsYoutubePlaying(false);
+    setPlayNonce((n) => n + 1);
+    if (nextItem.subtitle && nextItem.subtitle !== 'Enlace guardado') {
+      recordYouTubeSeed(nextItem.subtitle);
+    }
+  }, [pauseForExternalPlayback, recordYouTubeSeed, refreshYouTubeMix]);
+
+  const playPrevYoutube = useCallback(() => {
+    const q = ytQueueRef.current;
+    const idx = ytQueueIndexRef.current;
+    if (q.length === 0) return;
+    const prevIdx = (idx - 1 + q.length) % q.length;
+    const prevItem = { ...q[prevIdx], autoPlay: true };
+    pauseForExternalPlayback();
+    endedKeyRef.current = null;
+    webAckRef.current = false;
+    setYtQueueIndex(prevIdx);
+    setActiveMedia(prevItem);
+    setHasStartedPlayback(true);
+    setIsYoutubePlaying(false);
+    setPlayNonce((n) => n + 1);
+  }, [pauseForExternalPlayback]);
+
+  const handleVideoEnded = useCallback(() => {
+    if (!autoPlayNextRef.current) return;
+    const cur = activeMediaRef.current;
+    if (!cur) return;
+    const key = `${cur.id}-${playNonceRef.current}`;
+    if (endedKeyRef.current === key) return;
+    endedKeyRef.current = key;
+    if (ytQueueRef.current.length > 0) {
+      playNextYoutube();
+    }
+  }, [playNextYoutube]);
+
+  const handleVideoEndedRef = useRef(handleVideoEnded);
+  useEffect(() => {
+    handleVideoEndedRef.current = handleVideoEnded;
+  }, [handleVideoEnded]);
+
+  const registerWebIframeWidget = useCallback(() => {
+    if (Platform.OS !== 'web') return;
+    const send = () => {
+      const win = webIframeRef.current?.contentWindow;
+      if (!win) return;
+      win.postMessage(
+        JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
+        '*'
+      );
+      win.postMessage(
+        JSON.stringify({
+          event: 'command',
+          func: 'addEventListener',
+          args: ['onStateChange'],
+        }),
+        '*'
+      );
+    };
+
+    webAckRef.current = false;
+    if (webRegisterTimerRef.current) {
+      clearInterval(webRegisterTimerRef.current);
+    }
+    send();
+    webRegisterTimerRef.current = setInterval(() => {
+      if (webAckRef.current) {
+        if (webRegisterTimerRef.current) {
+          clearInterval(webRegisterTimerRef.current);
+          webRegisterTimerRef.current = null;
+        }
+        return;
+      }
+      send();
+    }, 350);
+    setTimeout(() => {
+      if (webRegisterTimerRef.current) {
+        clearInterval(webRegisterTimerRef.current);
+        webRegisterTimerRef.current = null;
+      }
+    }, 10000);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const onWindowMessage = (ev: MessageEvent) => {
+      if (
+        !ev.origin ||
+        (!ev.origin.includes('youtube.com') && !ev.origin.includes('youtube-nocookie.com'))
+      ) {
+        return;
+      }
+      if (typeof ev.data !== 'string') return;
+      try {
+        const d = JSON.parse(ev.data);
+        if (
+          d &&
+          (d.event === 'initialDelivery' ||
+            d.event === 'infoDelivery' ||
+            d.event === 'onReady')
+        ) {
+          webAckRef.current = true;
+          if (activeMediaRef.current?.autoPlay && d.event === 'onReady') {
+            webIframeRef.current?.contentWindow?.postMessage(
+              JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+              '*'
+            );
+          }
+        }
+        const isEnded =
+          (d && d.event === 'onStateChange' && d.info === 0) ||
+          (d && d.event === 'infoDelivery' && d.info && d.info.playerState === 0);
+        const playerState =
+          d && d.event === 'onStateChange'
+            ? d.info
+            : d && d.event === 'infoDelivery' && d.info
+              ? d.info.playerState
+              : null;
+        if (playerState === 1) {
+          setIsYoutubePlaying(true);
+          setHasStartedPlayback(true);
+        }
+        if (playerState === 2 || playerState === 0) setIsYoutubePlaying(false);
+        if (isEnded) {
+          handleVideoEndedRef.current();
+        }
+      } catch {
+        // Ignore non-JSON postMessages
+      }
+    };
+    window.addEventListener('message', onWindowMessage);
+    return () => {
+      window.removeEventListener('message', onWindowMessage);
+      if (webRegisterTimerRef.current) {
+        clearInterval(webRegisterTimerRef.current);
+        webRegisterTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleArtistPress = async (artistName: string, fallbackUrl: string) => {
+    if (!googleAccessToken) {
+      openExternalUrl(fallbackUrl);
+      return;
+    }
+    recordYouTubeSeed(artistName);
+    setBusyInner(true);
+    try {
+      const results = await searchYouTubeMusic(googleAccessToken, artistName, 16);
+      setSearchResults(results);
+    } catch {
+      openExternalUrl(fallbackUrl);
+    } finally {
+      setBusyInner(false);
+    }
+  };
+
+  const handleOpenPlaylist = async (pl: YouTubePlaylistItem) => {
+    if (!googleAccessToken) return;
+    setSelectedPlaylist(pl);
+    setBusyInner(true);
+    try {
+      const items = await fetchYouTubePlaylistVideos(googleAccessToken, pl.id);
+      setPlaylistVideos(items);
+    } catch (err) {
+      Alert.alert(
+        'Error',
+        err instanceof Error ? err.message : 'No se pudo cargar la playlist.'
+      );
+    } finally {
+      setBusyInner(false);
+    }
+  };
+
+  const handleSearch = async () => {
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResults(null);
+      return;
+    }
+    if (!googleAccessToken) {
+      Alert.alert(
+        'Inicia sesión con Google',
+        'Para buscar directamente en YouTube Music dentro de la app, inicia sesión con Google (o pega un enlace abajo).'
+      );
+      return;
+    }
+    setBusyInner(true);
+    recordYouTubeSeed(q);
+    try {
+      const results = await searchYouTubeMusic(googleAccessToken, q);
+      setSearchResults(results);
+    } catch (err) {
+      Alert.alert(
+        'Error al buscar',
+        err instanceof Error ? err.message : 'No se pudo completar la búsqueda.'
+      );
+    } finally {
+      setBusyInner(false);
+    }
+  };
+
+  const handleAddUrl = () => {
+    const res = addOnlineBookmark(urlInput, titleInput);
+    if (!res.ok || !res.item) {
+      Alert.alert('Enlace no válido', res.error ?? 'Verifica el enlace.');
+      return;
+    }
+    if (res.item.platform !== 'youtube') {
+      Alert.alert(
+        'Enlace de Spotify',
+        'Se guardó automáticamente en la pestaña Spotify.'
+      );
+      setUrlInput('');
+      setTitleInput('');
+      return;
+    }
+    setUrlInput('');
+    setTitleInput('');
+    const savedQueue: ActivePlayerMedia[] = [
+      {
+        id: res.item.id,
+        title: res.item.title,
+        subtitle: 'Enlace guardado',
+        embedUrl: res.item.embedUrl,
+        url: res.item.url,
+      },
+      ...youtubeBookmarks
+        .filter((b) => b.id !== res.item?.id)
+        .map((b) => ({
+          id: b.id,
+          title: b.title,
+          subtitle: 'Enlace guardado',
+          embedUrl: b.embedUrl,
+          url: b.url,
+        })),
+    ];
+    playFromQueue(savedQueue, 0);
+  };
+
+  const openExternalUrl = async (url: string) => {
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Error', 'No se pudo abrir el enlace externo.');
+    }
+  };
+
+  return (
+    <View
+      style={[
+        styles.container,
+        compact && styles.compactContainer,
+        compact && !hasStartedPlayback && styles.hiddenCompactContainer,
+      ]}
+    >
+      <LinearGradient
+        colors={['rgba(255, 0, 51, 0.16)', 'rgba(18, 19, 34, 0.2)', 'transparent']}
+        locations={[0, 0.58, 1]}
+        style={[styles.header, compact && styles.compactHeader]}
+      >
+        {!compact ? (
+          <>
+        <View style={styles.topRow}>
+          <View style={styles.ytLogoRow}>
+            <View style={styles.ytCircle}>
+              <Ionicons name="play" size={14} color="#FFFFFF" />
+            </View>
+            <Text style={styles.ytMusicTitle}>Jhyanx</Text>
+          </View>
+
+          <View style={styles.topActions}>
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => {
+                setShowSearchBar((prev) => !prev);
+                if (showSearchBar) {
+                  setSearchQuery('');
+                  setSearchResults(null);
+                }
+              }}
+            >
+              <Ionicons
+                name={showSearchBar ? 'close' : 'search'}
+                size={20}
+                color="#FFFFFF"
+              />
+            </TouchableOpacity>
+            <AccountAvatarButton />
+          </View>
+        </View>
+
+        {showSearchBar ? (
+          <View style={styles.searchBarRow}>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Buscar canciones o artistas en YouTube Music..."
+              placeholderTextColor={COLORS.textMuted}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              onSubmitEditing={handleSearch}
+              returnKeyType="search"
+              autoFocus
+            />
+            <TouchableOpacity style={styles.searchGoBtn} onPress={handleSearch}>
+              <Ionicons name="arrow-forward" size={18} color="#030303" />
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipsRow}
+        >
+          {(
+            [
+              { id: 'home', label: 'Inicio' },
+              {
+                id: 'likes',
+                label: `Me gusta (${
+                  youtubeMusicLikes.length > 0 && !showAllLikes
+                    ? youtubeMusicLikes.length
+                    : youtubeLikedVideos.length
+                })`,
+              },
+              { id: 'playlists', label: `Playlists (${youtubePlaylists.length})` },
+              { id: 'channels', label: `Canales (${youtubeSubscriptions.length})` },
+              { id: 'saved', label: `Guardados (${youtubeBookmarks.length})` },
+            ] as const
+          ).map((chip) => {
+            const active = activeFilter === chip.id;
+            return (
+              <TouchableOpacity
+                key={chip.id}
+                style={[styles.moodChip, active && styles.moodChipActive]}
+                onPress={() => {
+                  setSelectedPlaylist(null);
+                  setSearchResults(null);
+                  setActiveFilter(chip.id);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.moodChipText,
+                    active && styles.moodChipTextActive,
+                  ]}
+                >
+                  {chip.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+          </>
+        ) : null}
+      </LinearGradient>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, compact && styles.compactScrollContent]}
+        showsVerticalScrollIndicator={false}
+      >
+        {activeMedia ? (
+          <View style={[styles.playerCard, compact && styles.compactPlayerCard]}>
+            <View style={styles.playerTop}>
+              <View style={styles.playerMeta}>
+                <Text style={styles.playerTitle} numberOfLines={1}>
+                  {activeMedia.title}
+                </Text>
+                <Text style={styles.playerSub} numberOfLines={1}>
+                  {activeMedia.subtitle}
+                </Text>
+              </View>
+              {!compact && ytQueue.length > 1 ? (
+                <View style={styles.playerNavGroup}>
+                  <TouchableOpacity
+                    style={styles.playerNavBtn}
+                    onPress={playPrevYoutube}
+                  >
+                    <Ionicons name="play-skip-back" size={16} color="#FFFFFF" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.playerNavBtn}
+                    onPress={playNextYoutube}
+                  >
+                    <Ionicons name="play-skip-forward" size={16} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+              {!compact ? <TouchableOpacity
+                style={[styles.autoPillBtn, autoPlayNext && styles.autoPillBtnActive]}
+                onPress={() => setAutoPlayNext((prev) => !prev)}
+              >
+                <Ionicons
+                  name="repeat"
+                  size={13}
+                  color={autoPlayNext ? '#FFFFFF' : COLORS.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.autoPillText,
+                    autoPlayNext && styles.autoPillTextActive,
+                  ]}
+                >
+                  Auto
+                </Text>
+              </TouchableOpacity> : null}
+              {!compact ? <TouchableOpacity
+                style={styles.openYtBtn}
+                onPress={() => openExternalUrl(activeMedia.url)}
+              >
+                <Ionicons name="open-outline" size={15} color="#FFFFFF" />
+                <Text style={styles.openYtText}>YT</Text>
+              </TouchableOpacity> : null}
+              {compact && ytQueue.length > 1 ? (
+                <>
+                  <TouchableOpacity
+                    style={styles.compactControlBtn}
+                    onPress={playPrevYoutube}
+                    accessibilityLabel="Video anterior"
+                  >
+                    <Ionicons name="play-skip-back" size={16} color="#FFFFFF" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.compactControlBtn}
+                    onPress={playNextYoutube}
+                    accessibilityLabel="Siguiente video"
+                  >
+                    <Ionicons name="play-skip-forward" size={16} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </>
+              ) : null}
+              {compact ? (
+                <TouchableOpacity
+                  style={styles.compactControlBtn}
+                  onPress={() => {
+                    const command = isYoutubePlaying ? 'pauseVideo' : 'playVideo';
+                    sendYouTubeCommand(command);
+                    setIsYoutubePlaying(!isYoutubePlaying);
+                  }}
+                >
+                  <Ionicons
+                    name={isYoutubePlaying ? 'pause' : 'play'}
+                    size={20}
+                    color="#FFFFFF"
+                  />
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                style={styles.closePlayerBtn}
+                onPress={() => {
+                  sendYouTubeCommand('pauseVideo');
+                  setIsYoutubePlaying(false);
+                    setHasStartedPlayback(false);
+                  setActiveMedia(null);
+                }}
+              >
+                <Ionicons name="close" size={18} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.webviewWrap}>
+              {Platform.OS === 'web' ? (
+                React.createElement('iframe', {
+                  ref: webIframeRef,
+                  key: `${activeMedia.id}-${playNonce}`,
+                  src: buildPlayableEmbedUrl(
+                    activeMedia.embedUrl,
+                    Boolean(activeMedia.autoPlay),
+                    typeof window !== 'undefined'
+                      ? window.location.origin
+                      : 'http://localhost:8081'
+                  ),
+                  onLoad: registerWebIframeWidget,
+                  style: { width: '100%', height: '100%', border: 'none' },
+                  allow:
+                    'autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
+                  allowFullScreen: true,
+                })
+              ) : (
+                <UntypedWebView
+                  ref={nativeWebViewRef}
+                  key={`${activeMedia.id}-${playNonce}`}
+                  source={{
+                    html: buildYouTubeEmbedHtml(
+                      activeMedia.embedUrl,
+                      Boolean(activeMedia.autoPlay)
+                    ),
+                    baseUrl: APP_REFERER_ORIGIN,
+                  }}
+                  originWhitelist={['*']}
+                  style={styles.webview}
+                  allowsInlineMediaPlayback
+                  allowsFullscreenVideo
+                  mediaPlaybackRequiresUserAction={false}
+                  javaScriptEnabled
+                  domStorageEnabled
+                  setSupportMultipleWindows={false}
+                  onMessage={(event: any) => {
+                    if (event.nativeEvent.data === 'YT_STATE:1') {
+                      setIsYoutubePlaying(true);
+                      setHasStartedPlayback(true);
+                    } else if (
+                      event.nativeEvent.data === 'YT_STATE:2' ||
+                      event.nativeEvent.data === 'YT_STATE:0'
+                    ) {
+                      setIsYoutubePlaying(false);
+                    } else if (event.nativeEvent.data === 'YT_ENDED') {
+                      handleVideoEnded();
+                    }
+                  }}
+                />
+              )}
+            </View>
+
+            {!compact && ytQueue.length > 1 && ytQueueIndex >= 0 ? (
+              <Text style={styles.upNextText} numberOfLines={1}>
+                {ytQueueSource === 'mix' && ytQueueIndex >= ytQueue.length - 1
+                  ? `Última del mix (${ytQueue.length}/${ytQueue.length}) • Al terminar se remezclará automáticamente`
+                  : `Siguiente (${ytQueueIndex + 1}/${ytQueue.length}): ${
+                      ytQueue[(ytQueueIndex + 1) % ytQueue.length]?.title
+                    }`}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        {!compact ? <>
+        {!googleAccessToken ? (
+          <View style={styles.authCard}>
+            <View style={styles.authHeader}>
+              <Ionicons name="person-circle-outline" size={34} color="#FF3B5C" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.authTitle}>Conecta tu cuenta de Google</Text>
+                <Text style={styles.authSub}>
+                  Tu sesión de Google guarda tus preferencias en toda la app y muestra aquí tus playlists, Me gusta y canales de YouTube.
+                </Text>
+              </View>
+            </View>
+
+            {youtubeError ? <Text style={styles.errorText}>{youtubeError}</Text> : null}
+
+            <View style={styles.authButtons}>
+              <View style={{ flex: 1 }}>
+                <GoogleSignInButton />
+              </View>
+              <TouchableOpacity
+                style={styles.setupSecondaryBtn}
+                onPress={openAccountModal}
+              >
+                <Text style={styles.setupSecondaryText}>Guía / IDs</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+
+        {youtubeLoading || busyInner ? (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator size="small" color="#FF3B5C" />
+            <Text style={styles.loadingText}>Cargando tu YouTube Music...</Text>
+          </View>
+        ) : null}
+
+        {searchResults ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Resultados en YouTube Music</Text>
+              <TouchableOpacity onPress={() => setSearchResults(null)}>
+                <Text style={styles.linkAction}>Cerrar</Text>
+              </TouchableOpacity>
+            </View>
+            {searchResults.map((v, idx) => (
+              <VideoTrackRow
+                key={v.id}
+                video={v}
+                isActive={activeMedia?.id === v.id}
+                accentColor={accentColor}
+                onPress={() =>
+                  playFromQueue(
+                    videosToMediaQueue(searchResults),
+                    idx,
+                    v.channelTitle
+                  )
+                }
+              />
+            ))}
+          </View>
+        ) : selectedPlaylist ? (
+          <View style={styles.section}>
+            <TouchableOpacity
+              style={styles.backRow}
+              onPress={() => setSelectedPlaylist(null)}
+            >
+              <Ionicons name="arrow-back" size={18} color="#FFFFFF" />
+              <Text style={styles.backText}>Volver</Text>
+            </TouchableOpacity>
+            <Text style={styles.sectionTitle}>{selectedPlaylist.title}</Text>
+            {playlistVideos.map((v, idx) => (
+              <VideoTrackRow
+                key={v.id}
+                video={v}
+                isActive={activeMedia?.id === v.id}
+                accentColor={accentColor}
+                onPress={() =>
+                  playFromQueue(
+                    videosToMediaQueue(playlistVideos),
+                    idx,
+                    v.channelTitle
+                  )
+                }
+              />
+            ))}
+          </View>
+        ) : (
+          <>
+            {(activeFilter === 'home' || activeFilter === 'playlists') &&
+            youtubePlaylists.length > 0 ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Tus Playlists</Text>
+                {activeFilter === 'home' ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.carouselRow}
+                  >
+                    {youtubePlaylists.map((pl) => (
+                      <TouchableOpacity
+                        key={pl.id}
+                        style={styles.playlistCard}
+                        onPress={() => handleOpenPlaylist(pl)}
+                      >
+                        {pl.thumbnailUrl ? (
+                          <Image
+                            source={{ uri: pl.thumbnailUrl }}
+                            style={styles.playlistThumb}
+                          />
+                        ) : (
+                          <View style={[styles.playlistThumb, styles.thumbFallback]}>
+                            <Ionicons name="musical-notes" size={30} color="#FFF" />
+                          </View>
+                        )}
+                        <Text style={styles.playlistTitle} numberOfLines={2}>
+                          {pl.title}
+                        </Text>
+                        <Text style={styles.playlistCount}>
+                          {pl.itemCount} canciones
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                ) : (
+                  youtubePlaylists.map((pl) => (
+                    <TouchableOpacity
+                      key={pl.id}
+                      style={styles.trackRow}
+                      onPress={() => handleOpenPlaylist(pl)}
+                    >
+                      {pl.thumbnailUrl ? (
+                        <Image
+                          source={{ uri: pl.thumbnailUrl }}
+                          style={styles.rowThumb}
+                        />
+                      ) : (
+                        <View style={[styles.rowThumb, styles.thumbFallback]}>
+                          <Ionicons name="albums" size={20} color="#FFF" />
+                        </View>
+                      )}
+                      <View style={styles.rowMeta}>
+                        <Text style={styles.rowTitle} numberOfLines={1}>
+                          {pl.title}
+                        </Text>
+                        <Text style={styles.rowSub}>
+                          Playlist • {pl.itemCount} elementos
+                        </Text>
+                      </View>
+                      <Ionicons
+                        name="chevron-forward"
+                        size={18}
+                        color={COLORS.textMuted}
+                      />
+                    </TouchableOpacity>
+                  ))
+                )}
+              </View>
+            ) : null}
+
+            {(activeFilter === 'home' || activeFilter === 'channels') &&
+            youtubeSubscriptions.length > 0 ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Tus artistas y canales</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.carouselRow}
+                >
+                  {youtubeSubscriptions.map((sub) => (
+                    <TouchableOpacity
+                      key={sub.id}
+                      style={styles.channelCard}
+                      onPress={() => handleArtistPress(sub.title, sub.url)}
+                    >
+                      {sub.thumbnailUrl ? (
+                        <Image
+                          source={{ uri: sub.thumbnailUrl }}
+                          style={styles.channelAvatar}
+                        />
+                      ) : (
+                        <View style={[styles.channelAvatar, styles.thumbFallback]}>
+                          <Ionicons name="person" size={24} color="#FFF" />
+                        </View>
+                      )}
+                      <Text style={styles.channelName} numberOfLines={2}>
+                        {sub.title}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            ) : null}
+
+            {(activeFilter === 'home' || activeFilter === 'likes') &&
+            googleAccessToken &&
+            (youtubeRecommended.length > 0 || youtubeMixLoading) ? (
+              <View style={styles.section}>
+                <View style={styles.sectionHeader}>
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text style={[styles.sectionTitle, { marginBottom: 2 }]}>
+                      Para ti • Según tus gustos
+                    </Text>
+                    <Text style={styles.sectionSubtitle}>
+                      {youtubeRecommended.length > 0
+                        ? `${youtubeRecommended.length} canciones según tus artistas • Se remezcla al terminar`
+                        : 'Armando tu mix personalizado...'}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.mixBtn}
+                    onPress={() => refreshYouTubeMix()}
+                    disabled={youtubeMixLoading}
+                  >
+                    {youtubeMixLoading ? (
+                      <ActivityIndicator size="small" color="#030303" />
+                    ) : (
+                      <Ionicons name="shuffle" size={15} color="#030303" />
+                    )}
+                    <Text style={styles.mixBtnText}>
+                      {youtubeMixLoading ? 'Mezclando' : 'Mezclar'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {youtubeRecommended.map((v, idx) => (
+                  <VideoTrackRow
+                    key={`mix-${v.id}`}
+                    video={v}
+                    isActive={activeMedia?.id === v.id}
+                    accentColor={accentColor}
+                    onPress={() =>
+                      playFromQueue(
+                        videosToMediaQueue(youtubeRecommended),
+                        idx,
+                        v.channelTitle,
+                        'mix'
+                      )
+                    }
+                  />
+                ))}
+              </View>
+            ) : null}
+
+            {(activeFilter === 'home' || activeFilter === 'likes') &&
+            youtubeLikedVideos.length > 0 ? (
+              <View style={styles.section}>
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionTitle, { marginBottom: 0, flex: 1 }]}>
+                    Tus Me Gusta de YouTube
+                  </Text>
+                  {youtubeMusicLikes.length > 0 &&
+                  youtubeLikedVideos.length > youtubeMusicLikes.length ? (
+                    <TouchableOpacity
+                      style={[
+                        styles.filterPillBtn,
+                        !showAllLikes && styles.filterPillBtnActive,
+                      ]}
+                      onPress={() => setShowAllLikes((prev) => !prev)}
+                    >
+                      <Text
+                        style={[
+                          styles.filterPillText,
+                          !showAllLikes && styles.filterPillTextActive,
+                        ]}
+                      >
+                        {showAllLikes
+                          ? `Todos (${youtubeLikedVideos.length})`
+                          : `Solo música (${youtubeMusicLikes.length})`}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+                {displayedLikes.map((v, idx) => (
+                  <VideoTrackRow
+                    key={v.id}
+                    video={v}
+                    isActive={activeMedia?.id === v.id}
+                    accentColor={accentColor}
+                    onPress={() =>
+                      playFromQueue(
+                        videosToMediaQueue(displayedLikes),
+                        idx,
+                        v.isMusic ? v.channelTitle : undefined
+                      )
+                    }
+                  />
+                ))}
+              </View>
+            ) : null}
+
+            {activeFilter === 'home' || activeFilter === 'saved' ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Enlaces guardados</Text>
+                <View style={styles.pasteCard}>
+                  <TextInput
+                    style={styles.pasteInput}
+                    placeholder="Pega enlace de YouTube o YouTube Music..."
+                    placeholderTextColor={COLORS.textMuted}
+                    autoCapitalize="none"
+                    keyboardType="url"
+                    value={urlInput}
+                    onChangeText={setUrlInput}
+                  />
+                  <View style={styles.pasteBottom}>
+                    <TextInput
+                      style={[styles.pasteInput, { flex: 1, marginBottom: 0 }]}
+                      placeholder="Nombre (opcional)"
+                      placeholderTextColor={COLORS.textMuted}
+                      value={titleInput}
+                      onChangeText={setTitleInput}
+                    />
+                    <TouchableOpacity style={styles.saveLinkBtn} onPress={handleAddUrl}>
+                      <Ionicons name="add" size={18} color="#030303" />
+                      <Text style={styles.saveLinkText}>Agregar</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {youtubeBookmarks.map((b, idx) => {
+                  const isCurrent = activeMedia?.id === b.id;
+                  return (
+                    <TouchableOpacity
+                      key={b.id}
+                      style={[styles.trackRow, isCurrent && styles.trackRowActive]}
+                      onPress={() =>
+                        playFromQueue(
+                          youtubeBookmarks.map((item) => ({
+                            id: item.id,
+                            title: item.title,
+                            subtitle: 'Enlace guardado',
+                            embedUrl: item.embedUrl,
+                            url: item.url,
+                          })),
+                          idx
+                        )
+                      }
+                    >
+                      <View style={styles.ytThumbSquare}>
+                        <Ionicons name="logo-youtube" size={22} color="#FF3B5C" />
+                      </View>
+                      <View style={styles.rowMeta}>
+                        <Text
+                          style={[styles.rowTitle, isCurrent && { color: '#FFFFFF' }]}
+                          numberOfLines={1}
+                        >
+                          {b.title}
+                        </Text>
+                        <Text style={styles.rowSub} numberOfLines={1}>
+                          {b.url}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.trashBtn}
+                        onPress={() => removeOnlineBookmark(b.id)}
+                      >
+                        <Ionicons
+                          name="trash-outline"
+                          size={18}
+                          color={COLORS.textMuted}
+                        />
+                      </TouchableOpacity>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
+          </>
+        )}
+        </> : null}
+      </ScrollView>
+    </View>
+  );
+}
+
+function VideoTrackRow({
+  video,
+  isActive,
+  accentColor = COLORS.cyan,
+  onPress,
+}: {
+  video: YouTubeVideoItem;
+  isActive: boolean;
+  accentColor?: string;
+  onPress: () => void;
+}) {
+  return (
+    <TouchableOpacity
+      style={[
+        styles.trackRow,
+        { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
+        isActive && [styles.trackRowActive, { shadowColor: accentColor }],
+      ]}
+      onPress={onPress}
+      activeOpacity={0.82}
+    >
+      {video.thumbnailUrl ? (
+        <>
+          <Image
+            source={{ uri: video.thumbnailUrl }}
+            style={styles.rowBgPhoto}
+            resizeMode="cover"
+            blurRadius={2}
+          />
+          <LinearGradient
+            colors={
+              isActive
+                ? ['rgba(5, 5, 10, 0.64)', 'rgba(8, 10, 18, 0.5)', 'rgba(5, 5, 10, 0.36)']
+                : ['rgba(5, 5, 10, 0.72)', 'rgba(8, 10, 18, 0.56)', 'rgba(5, 5, 10, 0.4)']
+            }
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.rowBgScrim}
+          />
+        </>
+      ) : null}
+
+      {video.thumbnailUrl ? (
+        <Image source={{ uri: video.thumbnailUrl }} style={styles.rowThumb} />
+      ) : (
+        <View style={[styles.rowThumb, styles.thumbFallback]}>
+          <Ionicons name="musical-note" size={20} color="#FFF" />
+        </View>
+      )}
+      <View style={styles.rowMeta}>
+        <Text
+          style={[styles.rowTitle, isActive && { color: accentColor }]}
+          numberOfLines={1}
+        >
+          {video.title}
+        </Text>
+        <Text style={styles.rowSub} numberOfLines={1}>
+          {video.channelTitle}
+        </Text>
+      </View>
+      <Ionicons
+        name={isActive ? 'volume-high' : 'play-circle-outline'}
+        size={22}
+        color={isActive ? accentColor : COLORS.textSecondary}
+      />
+    </TouchableOpacity>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: 'transparent',
+  },
+  compactContainer: {
+    backgroundColor: '#11121B',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 0, 51, 0.55)',
+    overflow: 'hidden',
+  },
+  hiddenCompactContainer: {
+    display: 'none',
+  },
+  header: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 12,
+  },
+  compactHeader: {
+    height: 0,
+    padding: 0,
+    overflow: 'hidden',
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  ytLogoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  ytCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#FF0033',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#FF0033',
+    shadowOpacity: 0.45,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  ytMusicTitle: {
+    color: '#FFFFFF',
+    fontSize: 24,
+    fontWeight: '900',
+    letterSpacing: -0.6,
+  },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.09)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchBarRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  searchInput: {
+    flex: 1,
+    backgroundColor: 'rgba(19, 21, 36, 0.9)',
+    borderRadius: 20,
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+  },
+  searchGoBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipsRow: {
+    gap: 8,
+    paddingBottom: 2,
+  },
+  moodChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.09)',
+  },
+  moodChipActive: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#FFFFFF',
+  },
+  moodChipText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  moodChipTextActive: {
+    color: '#05050A',
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingBottom: 28,
+  },
+  compactScrollContent: {
+    paddingHorizontal: 0,
+    paddingBottom: 0,
+  },
+  playerCard: {
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: 20,
+    padding: 12,
+    marginBottom: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 0, 51, 0.28)',
+  },
+  compactPlayerCard: {
+    padding: 8,
+    marginBottom: 0,
+    borderRadius: 0,
+    borderWidth: 0,
+    backgroundColor: 'transparent',
+  },
+  playerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  playerMeta: {
+    flex: 1,
+  },
+  playerTitle: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  playerSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+  },
+  openYtBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255,0,51,0.2)',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  openYtText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  closePlayerBtn: {
+    padding: 4,
+  },
+  playerNavGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  playerNavBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  autoPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  autoPillBtnActive: {
+    backgroundColor: 'rgba(29, 185, 84, 0.25)',
+    borderWidth: 1,
+    borderColor: 'rgba(29, 185, 84, 0.6)',
+  },
+  autoPillText: {
+    color: COLORS.textMuted,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  autoPillTextActive: {
+    color: '#FFFFFF',
+  },
+  upNextText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    marginTop: 8,
+    paddingHorizontal: 2,
+  },
+  webviewWrap: {
+    height: 205,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#000',
+  },
+  compactControlBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+  },
+  webview: {
+    flex: 1,
+    backgroundColor: '#000',
+  },
+  authCard: {
+    backgroundColor: '#121218',
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 0, 51, 0.35)',
+    gap: 10,
+  },
+  authHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  authTitle: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
+  authSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12.5,
+    lineHeight: 18,
+    marginTop: 2,
+  },
+  errorText: {
+    color: COLORS.red,
+    fontSize: 12.5,
+  },
+  authButtons: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  setupSecondaryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    justifyContent: 'center',
+  },
+  setupSecondaryText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+  },
+  loadingText: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+  },
+  section: {
+    marginBottom: 20,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  sectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 19,
+    fontWeight: '800',
+    marginBottom: 10,
+  },
+  sectionSubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+  },
+  mixBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+  },
+  mixBtnText: {
+    color: '#030303',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  filterPillBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+  },
+  filterPillBtnActive: {
+    backgroundColor: 'rgba(255, 59, 92, 0.22)',
+    borderColor: '#FF3B5C',
+  },
+  filterPillText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  filterPillTextActive: {
+    color: '#FFFFFF',
+  },
+  linkAction: {
+    color: COLORS.cyan,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  carouselRow: {
+    gap: 12,
+  },
+  playlistCard: {
+    width: 142,
+  },
+  playlistThumb: {
+    width: 142,
+    height: 142,
+    borderRadius: 14,
+    marginBottom: 8,
+  },
+  thumbFallback: {
+    backgroundColor: '#21212C',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playlistTitle: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  playlistCount: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    marginTop: 2,
+  },
+  channelCard: {
+    width: 90,
+    alignItems: 'center',
+  },
+  channelAvatar: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    marginBottom: 6,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.14)',
+  },
+  channelName: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  trackRow: {
+    position: 'relative',
+    overflow: 'hidden',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    marginBottom: 7,
+    backgroundColor: 'rgba(13, 14, 23, 0.85)',
+    borderWidth: 1.15,
+    borderColor: 'rgba(255,255,255,0.1)',
+  },
+  trackRowActive: {
+    backgroundColor: COLORS.surfaceHighlight,
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  rowBgPhoto: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+    opacity: 0.64,
+  },
+  rowBgScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+  },
+  rowThumb: {
+    width: 54,
+    height: 54,
+    borderRadius: 10,
+  },
+  ytThumbSquare: {
+    width: 48,
+    height: 48,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,0,51,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowMeta: {
+    flex: 1,
+    marginLeft: 12,
+    marginRight: 8,
+  },
+  rowTitle: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '700',
+    textShadowColor: 'rgba(0, 0, 0, 0.75)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
+  rowSub: {
+    color: '#CBD0EB',
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  trashBtn: {
+    padding: 6,
+  },
+  backRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 10,
+  },
+  backText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  pasteCard: {
+    backgroundColor: '#121218',
+    borderRadius: 14,
+    padding: 10,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  pasteInput: {
+    backgroundColor: '#1B1B24',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    marginBottom: 8,
+  },
+  pasteBottom: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+  },
+  saveLinkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  saveLinkText: {
+    color: '#030303',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+});

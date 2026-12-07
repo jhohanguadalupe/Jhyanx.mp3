@@ -1,0 +1,795 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Alert,
+  Image,
+  Modal,
+  Platform,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { ACCENT_THEMES, useAuth } from '../context/AuthContext';
+import { usePlayer } from '../context/PlayerContext';
+import { COLORS } from '../theme/colors';
+import { GoogleSignInButton, SpotifySignInButton } from './OAuthButtons';
+
+const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5];
+
+export function AccountModal() {
+  const {
+    googleWebClientId,
+    googleAndroidClientId,
+    googleAccessToken,
+    googleProfile,
+    youtubePlaylists,
+    youtubeLikedVideos,
+    youtubeError,
+    saveOAuthClientIds,
+    refreshYouTubePreferences,
+    signOutGoogle,
+
+    spotifyClientId,
+    spotifyAccessToken,
+    spotifyProfile,
+    spotifyPlaylists,
+    spotifySavedTracks,
+    spotifyError,
+    refreshSpotifyPreferences,
+    signOutSpotify,
+
+    appPrefs,
+    accentColor,
+    secondaryAccentColor,
+    displayName,
+    updateAppPrefs,
+
+    isAccountModalOpen,
+    closeAccountModal,
+    redirectUriPreview,
+  } = useAuth();
+
+  const {
+    allTracks,
+    favoriteIds,
+    playlists,
+    lyricsMap,
+    onlineBookmarks,
+    isScanning,
+    scanDeviceAudio,
+    importFolderAudio,
+    importAudioFiles,
+    setPlaybackRate,
+  } = usePlayer();
+
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [draftGoogleWeb, setDraftGoogleWeb] = useState(googleWebClientId);
+  const [draftGoogleAndroid, setDraftGoogleAndroid] = useState(googleAndroidClientId);
+  const [draftSpotifyId, setDraftSpotifyId] = useState(spotifyClientId);
+  const [draftName, setDraftName] = useState(appPrefs.customDisplayName);
+  const [showDeveloperKeys, setShowDeveloperKeys] = useState(false);
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isAccountModalOpen) {
+      setDraftGoogleWeb(googleWebClientId);
+      setDraftGoogleAndroid(googleAndroidClientId);
+      setDraftSpotifyId(spotifyClientId);
+      setDraftName(appPrefs.customDisplayName);
+      setInlineNotice(null);
+    }
+  }, [
+    appPrefs.customDisplayName,
+    googleAndroidClientId,
+    googleWebClientId,
+    isAccountModalOpen,
+    spotifyClientId,
+  ]);
+
+  const openDeveloperKeys = () => {
+    setShowDeveloperKeys(true);
+    setTimeout(() => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    }, 120);
+  };
+
+  const handleSaveName = async () => {
+    await updateAppPrefs({ customDisplayName: draftName.trim() });
+    setInlineNotice('Tu nombre personalizado fue actualizado.');
+  };
+
+  const handleSaveKeys = async () => {
+    await saveOAuthClientIds({
+      googleWebClientId: draftGoogleWeb,
+      googleAndroidClientId: draftGoogleAndroid,
+      spotifyClientId: draftSpotifyId,
+    });
+    if (Platform.OS === 'web' && !draftGoogleWeb.trim() && draftGoogleAndroid.trim()) {
+      setInlineNotice(
+        'Ojo: estás en navegador PC. Pega tu ID en el campo "Google Web Client ID (PC)".'
+      );
+      return;
+    }
+    setInlineNotice('Client IDs guardados. Ahora toca "Iniciar sesión con Google" arriba.');
+    setTimeout(() => {
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+    }, 120);
+  };
+
+  const handleImportMp3Folder = async () => {
+    if (Platform.OS === 'web') {
+      await handleImportLooseMp3Files();
+      return;
+    }
+    try {
+      const { imported, totalFound, canceled } = await importFolderAudio();
+      if (canceled) return;
+      if (totalFound === 0) {
+        setInlineNotice('No se encontraron audios MP3/M4A/FLAC en esa carpeta.');
+        Alert.alert(
+          'Sin audios encontrados',
+          'No se encontraron archivos MP3, M4A, FLAC o WAV en esa carpeta. Prueba con Music o Download.'
+        );
+      } else if (imported === 0) {
+        setInlineNotice(`Las ${totalFound} canciones encontradas ya estaban cargadas.`);
+      } else {
+        setInlineNotice(`Se importaron ${imported} canción(es) MP3 a tu biblioteca.`);
+      }
+    } catch {
+      Alert.alert(
+        'No se pudo abrir la carpeta',
+        'Asegúrate de conceder permiso a la carpeta o prueba importar archivos sueltos.'
+      );
+    }
+  };
+
+  const handleImportLooseMp3Files = async () => {
+    try {
+      const count = await importAudioFiles();
+      if (count > 0) {
+        setInlineNotice(`Se agregaron ${count} archivo(s) de audio a tu biblioteca.`);
+      }
+    } catch {
+      Alert.alert('Error', 'No se pudieron importar los archivos seleccionados.');
+    }
+  };
+
+  const handleScanAllDeviceMusic = async () => {
+    await scanDeviceAudio(true);
+    setInlineNotice('Escaneo de música del dispositivo completado.');
+  };
+
+  const handleShareBackup = async () => {
+    const payload = {
+      app: 'Jhyanx.mp3',
+      exportedAt: new Date().toISOString(),
+      account: googleProfile?.email || 'local',
+      appPrefs,
+      favoriteIds,
+      playlists,
+      onlineBookmarks,
+      lyricsCount: Object.keys(lyricsMap).length,
+    };
+    try {
+      await Share.share({
+        title: 'Respaldo Jhyanx.mp3',
+        message: JSON.stringify(payload, null, 2),
+      });
+    } catch {
+      Alert.alert('Error', 'No se pudo compartir el respaldo.');
+    }
+  };
+
+  return (
+    <Modal
+      visible={isAccountModalOpen}
+      transparent
+      animationType="slide"
+      onRequestClose={closeAccountModal}
+    >
+      <View style={styles.backdrop}>
+        <View style={[styles.sheet, { borderColor: accentColor }]}>
+          <View style={styles.header}>
+            <Text style={styles.headerTitle}>Cuenta y Preferencias</Text>
+            <TouchableOpacity onPress={closeAccountModal} style={styles.closeBtn}>
+              <Ionicons name="close" size={24} color={COLORS.text} />
+            </TouchableOpacity>
+          </View>
+
+          {inlineNotice ? (
+            <View style={[styles.noticeBanner, { borderColor: accentColor }]}>
+              <Ionicons name="checkmark-circle" size={18} color={accentColor} />
+              <Text style={styles.noticeText}>{inlineNotice}</Text>
+            </View>
+          ) : null}
+
+          <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false}>
+            {/* Profile Hero */}
+            <View style={styles.profileCard}>
+              {googleProfile?.picture ? (
+                <Image
+                  source={{ uri: googleProfile.picture }}
+                  style={[styles.avatar, { borderColor: accentColor }]}
+                />
+              ) : (
+                <View style={[styles.avatarFallback, { borderColor: accentColor }]}>
+                  <Ionicons name="person" size={28} color={accentColor} />
+                </View>
+              )}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.profileName}>{displayName}</Text>
+                <Text style={styles.profileSub}>
+                  {googleProfile?.email ||
+                    'Sesión local (inicia con Google para perfil y YouTube)'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Google Account Section */}
+            <View style={styles.sectionCard}>
+              <View style={styles.sectionTitleRow}>
+                <Ionicons name="logo-google" size={18} color="#FFFFFF" />
+                <Text style={styles.sectionTitle}>Cuenta Google & YouTube</Text>
+              </View>
+
+              {googleAccessToken ? (
+                <>
+                  <Text style={styles.statusGood}>
+                    Conectado • {youtubePlaylists.length} playlists •{' '}
+                    {youtubeLikedVideos.length} Me gusta
+                  </Text>
+                  <View style={styles.btnRow}>
+                    <TouchableOpacity
+                      style={styles.smallBtn}
+                      onPress={refreshYouTubePreferences}
+                    >
+                      <Ionicons name="refresh" size={16} color={accentColor} />
+                      <Text style={[styles.smallBtnText, { color: accentColor }]}>
+                        Actualizar
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.smallBtn, styles.dangerBtn]}
+                      onPress={signOutGoogle}
+                    >
+                      <Ionicons name="log-out-outline" size={16} color={COLORS.red} />
+                      <Text style={[styles.smallBtnText, { color: COLORS.red }]}>
+                        Cerrar sesión
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.sectionSub}>
+                    Inicia sesión con Google para sincronizar tus preferencias de la app y cargar tus playlists y Me gusta de YouTube.
+                  </Text>
+                  {youtubeError ? (
+                    <Text style={styles.errorText}>{youtubeError}</Text>
+                  ) : null}
+                  <GoogleSignInButton />
+                </>
+              )}
+            </View>
+
+            {/* Spotify Connection Section */}
+            <View style={styles.sectionCard}>
+              <View style={styles.sectionTitleRow}>
+                <Ionicons name="disc" size={18} color={COLORS.green} />
+                <Text style={styles.sectionTitle}>Preferencias de Spotify</Text>
+              </View>
+
+              {spotifyAccessToken ? (
+                <>
+                  <Text style={[styles.statusGood, { color: COLORS.green }]}>
+                    {spotifyProfile?.displayName || 'Spotify conectado'} •{' '}
+                    {spotifyPlaylists.length} playlists •{' '}
+                    {spotifySavedTracks.length} guardadas
+                  </Text>
+                  <View style={styles.btnRow}>
+                    <TouchableOpacity
+                      style={styles.smallBtn}
+                      onPress={refreshSpotifyPreferences}
+                    >
+                      <Ionicons name="refresh" size={16} color={COLORS.green} />
+                      <Text style={[styles.smallBtnText, { color: COLORS.green }]}>
+                        Actualizar
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.smallBtn, styles.dangerBtn]}
+                      onPress={signOutSpotify}
+                    >
+                      <Ionicons name="log-out-outline" size={16} color={COLORS.red} />
+                      <Text style={[styles.smallBtnText, { color: COLORS.red }]}>
+                        Desconectar
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.sectionSub}>
+                    Spotify usa su propia autenticación (incluso si entras con Google en Spotify). Conéctala para ver tus playlists, canciones guardadas y artistas favoritos.
+                  </Text>
+                  {spotifyError ? (
+                    <Text style={styles.errorText}>{spotifyError}</Text>
+                  ) : null}
+                  <SpotifySignInButton onMissingConfig={openDeveloperKeys} />
+                </>
+              )}
+            </View>
+
+            {/* App Customization */}
+            <View style={styles.sectionCard}>
+              <View style={styles.sectionTitleRow}>
+                <Ionicons name="color-palette" size={18} color={accentColor} />
+                <Text style={styles.sectionTitle}>Personalización de la App</Text>
+              </View>
+
+              <Text style={styles.fieldLabel}>Estilo de color</Text>
+              <View style={styles.modeRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.modeCard,
+                    appPrefs.accentMode === 'loop' && {
+                      borderColor: accentColor,
+                      backgroundColor: 'rgba(255,255,255,0.07)',
+                    },
+                  ]}
+                  onPress={() => updateAppPrefs({ accentMode: 'loop' })}
+                >
+                  <View style={styles.modeDotsPair}>
+                    <View style={[styles.themeDot, { backgroundColor: accentColor }]} />
+                    <View
+                      style={[
+                        styles.themeDot,
+                        { backgroundColor: secondaryAccentColor, marginLeft: -4 },
+                      ]}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modeTitle}>Bucle de colores</Text>
+                    <Text style={styles.modeSub}>Transición suave</Text>
+                  </View>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.modeCard,
+                    appPrefs.accentMode === 'static' && {
+                      borderColor: accentColor,
+                      backgroundColor: 'rgba(255,255,255,0.07)',
+                    },
+                  ]}
+                  onPress={() => updateAppPrefs({ accentMode: 'static' })}
+                >
+                  <View style={[styles.themeDot, { backgroundColor: accentColor }]} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modeTitle}>Color estático</Text>
+                    <Text style={styles.modeSub}>Un color fijo</Text>
+                  </View>
+                </TouchableOpacity>
+              </View>
+
+              {appPrefs.accentMode === 'static' ? (
+                <>
+                  <Text style={styles.fieldLabel}>Elige tu color estático</Text>
+                  <View style={styles.themeRow}>
+                    {ACCENT_THEMES.map((theme) => {
+                      const selected = appPrefs.accentId === theme.id;
+                      return (
+                        <TouchableOpacity
+                          key={theme.id}
+                          style={[
+                            styles.themePill,
+                            selected && {
+                              borderColor: theme.color,
+                              backgroundColor: 'rgba(255,255,255,0.08)',
+                            },
+                          ]}
+                          onPress={() =>
+                            updateAppPrefs({ accentMode: 'static', accentId: theme.id })
+                          }
+                        >
+                          <View
+                            style={[styles.themeDot, { backgroundColor: theme.color }]}
+                          />
+                          <Text style={styles.themeLabel}>{theme.label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : null}
+
+              <Text style={styles.fieldLabel}>Nombre en saludo</Text>
+              <View style={styles.nameRow}>
+                <TextInput
+                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                  placeholder="Tu nombre o apodo..."
+                  placeholderTextColor={COLORS.textMuted}
+                  value={draftName}
+                  onChangeText={setDraftName}
+                />
+                <TouchableOpacity
+                  style={[styles.saveSmallBtn, { backgroundColor: accentColor }]}
+                  onPress={handleSaveName}
+                >
+                  <Text style={styles.saveSmallText}>OK</Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.switchRow}>
+                <Text style={styles.switchLabel}>Mostrar saludo en Biblioteca</Text>
+                <Switch
+                  value={appPrefs.showGreeting}
+                  onValueChange={(v) => updateAppPrefs({ showGreeting: v })}
+                  trackColor={{ false: COLORS.border, true: 'rgba(0,240,255,0.3)' }}
+                  thumbColor={appPrefs.showGreeting ? accentColor : COLORS.textMuted}
+                />
+              </View>
+
+              <Text style={styles.fieldLabel}>Velocidad por defecto</Text>
+              <View style={styles.speedRow}>
+                {SPEED_OPTIONS.map((rate) => {
+                  const active = Math.abs(appPrefs.defaultPlaybackRate - rate) < 0.01;
+                  return (
+                    <TouchableOpacity
+                      key={rate}
+                      style={[
+                        styles.speedChip,
+                        active && { borderColor: accentColor },
+                      ]}
+                      onPress={() => {
+                        updateAppPrefs({ defaultPlaybackRate: rate });
+                        setPlaybackRate(rate);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.speedText,
+                          active && { color: accentColor },
+                        ]}
+                      >
+                        {rate}x
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.78)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 24,
+    maxHeight: '90%',
+    borderTopWidth: 1.5,
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  headerTitle: {
+    color: COLORS.text,
+    fontSize: 19,
+    fontWeight: '800',
+  },
+  closeBtn: {
+    padding: 4,
+  },
+  noticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 10,
+    borderWidth: 1,
+  },
+  noticeText: {
+    flex: 1,
+    color: COLORS.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  profileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: 16,
+    padding: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  avatar: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    borderWidth: 2,
+  },
+  avatarFallback: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    borderWidth: 1.5,
+    backgroundColor: COLORS.surfaceHighlight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileName: {
+    color: COLORS.text,
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  profileSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  sectionCard: {
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 8,
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sectionTitle: {
+    color: COLORS.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  sectionSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  statusGood: {
+    color: COLORS.cyan,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  errorText: {
+    color: COLORS.red,
+    fontSize: 12.5,
+  },
+  btnRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  smallBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 11,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  dangerBtn: {
+    borderColor: 'rgba(255,59,92,0.4)',
+  },
+  smallBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  fieldLabel: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  modeRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  modeCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  modeDotsPair: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  modeTitle: {
+    color: COLORS.text,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  modeSub: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    marginTop: 1,
+  },
+  themeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  themePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  themeDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+  },
+  themeLabel: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  nameRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+  },
+  input: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    color: COLORS.text,
+    fontSize: 13,
+    marginBottom: 8,
+  },
+  saveSmallBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  saveSmallText: {
+    color: '#030303',
+    fontWeight: '800',
+    fontSize: 13,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+  },
+  switchLabel: {
+    color: COLORS.text,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  speedRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  speedChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+  },
+  speedText: {
+    color: COLORS.textSecondary,
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  statsLine: {
+    color: COLORS.textSecondary,
+    fontSize: 12.5,
+    lineHeight: 19,
+  },
+  importPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 12,
+    paddingVertical: 11,
+    marginTop: 2,
+  },
+  importPrimaryText: {
+    color: '#05050A',
+    fontWeight: '800',
+    fontSize: 13.5,
+  },
+  backupBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: COLORS.violet,
+    borderRadius: 12,
+    paddingVertical: 10,
+    marginTop: 4,
+  },
+  backupText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13.5,
+  },
+  toggleDevRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 4,
+  },
+  toggleDevText: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  guideNote: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 18,
+    marginBottom: 6,
+  },
+  saveKeysBtn: {
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  saveKeysText: {
+    color: '#030303',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+});

@@ -1,0 +1,196 @@
+import React from 'react';
+import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { COLORS } from '../theme/colors';
+import type { Track } from '../types/music';
+import { formatDuration } from '../utils/formatters';
+import { ArtworkTile } from './ArtworkTile';
+
+interface TrackRowProps {
+  track: Track;
+  isActive: boolean;
+  isPlaying: boolean;
+  isFavorite: boolean;
+  accentColor?: string;
+  onPress: () => void;
+  onToggleFavorite: () => void;
+  onMorePress: () => void;
+}
+
+export function TrackRow({
+  track,
+  isActive,
+  isPlaying,
+  isFavorite,
+  accentColor = COLORS.cyan,
+  onPress,
+  onToggleFavorite,
+  onMorePress,
+}: TrackRowProps) {
+  return (
+    <TouchableOpacity
+      style={[
+        styles.row,
+        { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
+        isActive && [styles.activeRow, { shadowColor: accentColor }],
+      ]}
+      onPress={onPress}
+      activeOpacity={0.82}
+    >
+      {track.artworkUri ? (
+        <>
+          <Image
+            source={{ uri: track.artworkUri }}
+            style={styles.bgPhoto}
+            resizeMode="cover"
+            blurRadius={2}
+          />
+          <LinearGradient
+            colors={
+              isActive
+                ? ['rgba(5, 5, 10, 0.64)', 'rgba(8, 10, 18, 0.5)', 'rgba(5, 5, 10, 0.36)']
+                : ['rgba(5, 5, 10, 0.72)', 'rgba(8, 10, 18, 0.56)', 'rgba(5, 5, 10, 0.4)']
+            }
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.bgScrim}
+          />
+        </>
+      ) : null}
+
+      <ArtworkTile
+        colors={track.gradientColors}
+        artworkUri={track.artworkUri}
+        size={54}
+        borderRadius={12}
+        isPlaying={isActive && isPlaying}
+        accentColor={accentColor}
+      />
+
+      <View style={styles.meta}>
+        <Text
+          style={[styles.title, isActive && { color: accentColor }]}
+          numberOfLines={1}
+        >
+          {track.title}
+        </Text>
+        <View style={styles.subtitleRow}>
+          <Text style={styles.artist} numberOfLines={1}>
+            {track.artist}
+          </Text>
+          {track.duration > 0 ? (
+            <View style={styles.durationPill}>
+              <Text style={styles.duration}>{formatDuration(track.duration)}</Text>
+            </View>
+          ) : null}
+        </View>
+      </View>
+
+      <TouchableOpacity
+        style={[styles.iconBtn, isFavorite && styles.iconBtnFav]}
+        onPress={onToggleFavorite}
+        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      >
+        <Ionicons
+          name={isFavorite ? 'heart' : 'heart-outline'}
+          size={19}
+          color={isFavorite ? COLORS.magenta : COLORS.textMuted}
+        />
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={styles.iconBtn}
+        onPress={onMorePress}
+        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      >
+        <Ionicons name="ellipsis-vertical" size={18} color={COLORS.textSecondary} />
+      </TouchableOpacity>
+    </TouchableOpacity>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: {
+    position: 'relative',
+    overflow: 'hidden',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+    marginBottom: 8,
+    backgroundColor: 'rgba(13, 14, 23, 0.85)',
+    borderWidth: 1.15,
+    borderColor: 'rgba(255,255,255,0.1)',
+  },
+  activeRow: {
+    backgroundColor: COLORS.surfaceHighlight,
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  bgPhoto: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+    opacity: 0.64,
+  },
+  bgScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+  },
+  meta: {
+    flex: 1,
+    marginLeft: 13,
+    marginRight: 8,
+  },
+  title: {
+    color: COLORS.text,
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    textShadowColor: 'rgba(0, 0, 0, 0.75)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
+  subtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+    gap: 6,
+  },
+  artist: {
+    color: '#CBD0EB',
+    fontSize: 12.5,
+    flexShrink: 1,
+  },
+  durationPill: {
+    backgroundColor: 'rgba(5, 5, 10, 0.55)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  duration: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  iconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconBtnFav: {
+    backgroundColor: 'rgba(255, 46, 147, 0.16)',
+  },
+});
