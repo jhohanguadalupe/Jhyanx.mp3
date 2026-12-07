@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Jhyanx.mp3 — Reproductor de Música</title>
+    <link rel="icon" type="image/png" href="./icon.png" />
+    <style>
+      :root {
+        --bg: #05050a;
+        --surface: rgba(15, 17, 29, 0.9);
+        --border: rgba(0, 240, 255, 0.28);
+        --text: #f3f5ff;
+        --muted: #a6adc8;
+        --cyan: #00f0ff;
+        --green: #00e676;
+        --red: #ff3b5c;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background-color: var(--bg);
+        background-image:
+          linear-gradient(rgba(0, 240, 255, 0.045) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(0, 240, 255, 0.045) 1px, transparent 1px);
+        background-size: 32px 32px;
+        color: var(--text);
+        line-height: 1.65;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      main {
+        max-width: 820px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 48px 20px 64px;
+        flex: 1;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 22px;
+        padding: 28px;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+        margin-bottom: 20px;
+      }
+      .hero {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+      .logo {
+        width: 84px;
+        height: 84px;
+        border-radius: 22px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+      .badge {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--cyan);
+        background: rgba(0, 240, 255, 0.12);
+        border: 1px solid rgba(0, 240, 255, 0.3);
+        margin-bottom: 8px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 32px;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        margin: 0 0 12px;
+        font-size: 20px;
+      }
+      p {
+        margin: 0 0 12px;
+        color: var(--muted);
+      }
+      ul {
+        margin: 0;
+        padding-left: 20px;
+        color: var(--muted);
+      }
+      li {
+        margin-bottom: 8px;
+      }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 18px;
+      }
+      .btn {
+        display: inline-block;
+        text-decoration: none;
+        padding: 10px 16px;
+        border-radius: 12px;
+        font-weight: 700;
+        font-size: 14px;
+        border: 1px solid var(--border);
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.04);
+      }
+      .btn-primary {
+        background: var(--cyan);
+        color: #05050a;
+        border-color: var(--cyan);
+      }
+      footer {
+        text-align: center;
+        padding: 20px;
+        font-size: 13px;
+        color: var(--muted);
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      a {
+        color: var(--cyan);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="card hero">
+        <img class="logo" src="./icon.png" alt="Logo de Jhyanx.mp3" />
+        <div style="flex: 1; min-width: 240px">
+          <span class="badge">Android Music Player</span>
+          <h1>Jhyanx.mp3</h1>
+          <p>
+            Reproductor de música MP3 local y hub personal de música para Android, desarrollado por
+            <strong>Jhohan Guadalupe</strong>.
+          </p>
+          <div class="links">
+            <a class="btn btn-primary" href="./privacidad.html">Política de Privacidad</a>
+            <a class="btn" href="./condiciones.html">Condiciones del Servicio</a>
+            <a class="btn" href="https://github.com/jhohanguadalupe/Jhyanx.mp3" target="_blank" rel="noreferrer">
+              Repositorio en GitHub
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Funciones principales</h2>
+        <ul>
+          <li>Escaneo automático de archivos MP3 y audio local del dispositivo ordenados por fecha de modificación o alfabéticamente.</li>
+          <li>Lectura automática de carátulas y etiquetas ID3 incrustadas en cada canción.</li>
+          <li>Playlists personalizadas, cola de reproducción, temporizador de apagado, letras sincronizadas (.lrc) y ecualizador de 5 bandas.</li>
+          <li>Integración opcional con cuenta Google / YouTube (solo lectura) para ver tus listas, videos con Me gusta y mixes musicales personales.</li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <h2>Uso de acceso con Google (OAuth 2.0)</h2>
+        <p>
+          El inicio de sesión con Google en <strong>Jhyanx.mp3</strong> es opcional y utiliza los permisos mínimos
+          (<code>openid</code>, <code>profile</code>, <code>email</code> y <code>youtube.readonly</code>) únicamente en
+          el dispositivo del usuario para mostrar su perfil y sus playlists/Me gusta de YouTube dentro de la aplicación.
+        </p>
+        <p>
+          Contacto de soporte: <a href="mailto:jhohanguadalupe@gmail.com">jhohanguadalupe@gmail.com</a>
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      © 2026 Jhyanx.mp3 — Jhohan Guadalupe · <a href="./privacidad.html">Privacidad</a> ·
+      <a href="./condiciones.html">Condiciones</a>
+    </footer>
+  </body>
+</html>
