@@ -7,7 +7,7 @@
 export const OAUTH_DEFAULTS = {
   googleWebClientId:
     process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
-    '697423680053-ko4naukplkqgfuj631l90mdd8apiue0v.apps.googleusercontent.com',
+    '697423680053-o5hdgsb472b2rihsnms5jsp99tl65vqi.apps.googleusercontent.com',
   googleAndroidClientId:
     '697423680053-dgvhdmd2q8ed0v99j9sjsdhtdmsa17jt.apps.googleusercontent.com',
   spotifyClientId:
