@@ -1330,7 +1330,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         showsVerticalScrollIndicator={false}
       >
         {!compact ? youtubePlaylistSection : null}
-        {!compact && !isDesktopWeb ? youtubeArtistSection : null}
+        {!compact ? youtubeArtistSection : null}
         {isDesktopWeb && !compact ? (
           <View style={styles.desktopModeSelector}>
             <View style={styles.desktopModeTabs}>
@@ -1730,8 +1730,6 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           ) : null}
           </View>
         ) : null}
-
-        {isDesktopWeb && !compact ? youtubeArtistSection : null}
 
         {isPhoneExperience && !compact && activeMedia ? (
           <View ref={mobileWebModesRef} style={styles.mobileWebModes}>
