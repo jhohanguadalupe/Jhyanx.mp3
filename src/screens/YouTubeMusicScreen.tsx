@@ -85,6 +85,15 @@ function videosToMediaQueue(videos: YouTubeVideoItem[]): ActivePlayerMedia[] {
   }));
 }
 
+function shuffleVideos(videos: YouTubeVideoItem[]): YouTubeVideoItem[] {
+  const shuffled = [...videos];
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
+}
+
 function buildYouTubeEmbedHtml(embedUrl: string, autoPlay: boolean): string {
   const normalized = buildPlayableEmbedUrl(embedUrl, autoPlay, APP_REFERER_ORIGIN);
   const safeUrl = normalized.replace(/"/g, '&quot;');
@@ -213,6 +222,12 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   );
   const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
   const [isPlaylistSectionExpanded, setIsPlaylistSectionExpanded] = useState(false);
+  const [isArtistMixPickerOpen, setIsArtistMixPickerOpen] = useState(false);
+  const [selectedArtistIds, setSelectedArtistIds] = useState<string[]>([]);
+  const [artistMixVideos, setArtistMixVideos] = useState<YouTubeVideoItem[]>([]);
+  const [artistMixChannelNames, setArtistMixChannelNames] = useState('');
+  const [artistMixLoading, setArtistMixLoading] = useState(false);
+  const [artistMixError, setArtistMixError] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
   const [artistSearchError, setArtistSearchError] = useState<string | null>(null);
   const [isArtistResultView, setIsArtistResultView] = useState(false);
@@ -226,6 +241,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
   const hasDesktopQueue = isDesktopWeb && (
+    artistMixVideos.length > 0 ||
     (isArtistResultView && searchResults !== null) ||
     ((activeFilter === 'home' || activeFilter === 'likes') &&
       Boolean(googleAccessToken) &&
@@ -392,7 +408,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const visibleBookmarks = visibleYoutubeItems('saved', youtubeBookmarks);
 
   const youtubePlaylistSection = (activeFilter === 'home' || activeFilter === 'playlists') &&
-    youtubePlaylists.length > 0 ? (
+    (youtubePlaylists.length > 0 || youtubeSubscriptions.length > 0) ? (
     <View style={styles.section}>
       <TouchableOpacity
         style={styles.sectionHeader}
@@ -407,7 +423,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           color={COLORS.textMuted}
         />
       </TouchableOpacity>
-      {isPlaylistSectionExpanded && activeFilter === 'home' ? (
+      {isPlaylistSectionExpanded && activeFilter === 'home' && youtubePlaylists.length > 0 ? (
         <>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.carouselRow}>
             {visibleYoutubePlaylists.map((pl) => (
@@ -451,6 +467,126 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           ))}
           {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
         </>
+      ) : null}
+      {isPlaylistSectionExpanded && activeFilter === 'home' && youtubeSubscriptions.length > 0 ? (
+        <View style={styles.artistMixCard}>
+          <TouchableOpacity
+            style={styles.artistMixToggle}
+            onPress={() => {
+              setIsArtistMixPickerOpen((open) => !open);
+              setArtistMixError(null);
+            }}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: isArtistMixPickerOpen }}
+          >
+            <View style={styles.artistMixToggleIcon}>
+              <Ionicons name="shuffle" size={17} color={COLORS.cyan} />
+            </View>
+            <View style={styles.artistMixToggleTextWrap}>
+              <Text style={styles.artistMixToggleTitle}>Mezcla de artistas</Text>
+              <Text style={styles.artistMixToggleSubtitle}>
+                Elige canales que sigues y combina sus canciones
+              </Text>
+            </View>
+            <Ionicons
+              name={isArtistMixPickerOpen ? 'chevron-up' : 'chevron-down'}
+              size={18}
+              color={COLORS.textMuted}
+            />
+          </TouchableOpacity>
+          {isArtistMixPickerOpen ? (
+            <View style={styles.artistMixPicker}>
+              <Text style={styles.artistMixHint}>
+                Selecciona hasta 12 canales para que la mezcla cargue rápido.
+              </Text>
+              <ScrollView
+                style={styles.artistMixChannelList}
+                nestedScrollEnabled
+                showsVerticalScrollIndicator
+              >
+                {youtubeSubscriptions.map((sub) => {
+                  const selected = selectedArtistIds.includes(sub.id);
+                  const atLimit = selectedArtistIds.length >= 12;
+                  return (
+                    <TouchableOpacity
+                      key={`artist-mix-${sub.id}`}
+                      style={[styles.artistMixChannelRow, selected && styles.artistMixChannelRowSelected]}
+                      onPress={() => {
+                        if (selected) {
+                          setSelectedArtistIds((current) => current.filter((id) => id !== sub.id));
+                          setArtistMixError(null);
+                        } else if (!atLimit) {
+                          setSelectedArtistIds((current) => current.includes(sub.id) || current.length >= 12
+                            ? current
+                            : [...current, sub.id]);
+                          setArtistMixError(null);
+                        } else {
+                          setArtistMixError('Puedes elegir hasta 12 canales por mezcla.');
+                        }
+                      }}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: selected, disabled: !selected && atLimit }}
+                    >
+                      {sub.thumbnailUrl ? (
+                        <Image source={{ uri: sub.thumbnailUrl }} style={styles.artistMixAvatar} />
+                      ) : (
+                        <View style={[styles.artistMixAvatar, styles.thumbFallback]}>
+                          <Ionicons name="person" size={16} color="#FFF" />
+                        </View>
+                      )}
+                      <Text style={styles.artistMixChannelName} numberOfLines={1}>{sub.title}</Text>
+                      <Ionicons
+                        name={selected ? 'checkbox' : 'square-outline'}
+                        size={19}
+                        color={selected ? COLORS.cyan : COLORS.textMuted}
+                      />
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+              {artistMixError ? <Text style={styles.artistMixError}>{artistMixError}</Text> : null}
+              <TouchableOpacity
+                style={[
+                  styles.artistMixBuildButton,
+                  (selectedArtistIds.length === 0 || artistMixLoading) && styles.artistMixBuildButtonDisabled,
+                ]}
+                onPress={() => void handleBuildArtistMix()}
+                disabled={selectedArtistIds.length === 0 || artistMixLoading}
+                accessibilityRole="button"
+              >
+                {artistMixLoading ? (
+                  <ActivityIndicator size="small" color="#071117" />
+                ) : (
+                  <Ionicons name="play" size={15} color="#071117" />
+                )}
+                <Text style={styles.artistMixBuildButtonText}>
+                  {artistMixLoading ? 'Buscando canciones…' : `Crear mezcla (${selectedArtistIds.length})`}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+          {artistMixVideos.length > 0 ? (
+            <View style={styles.artistMixReadyRow}>
+              <View style={styles.artistMixReadyMeta}>
+                <Text style={styles.artistMixReadyTitle} numberOfLines={1}>
+                  {artistMixVideos.length} canciones listas
+                </Text>
+                <Text style={styles.artistMixReadySubtitle} numberOfLines={1}>
+                  {artistMixChannelNames}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.artistMixRemixButton}
+                onPress={() => void handleRemixArtistMix()}
+                accessibilityRole="button"
+                accessibilityLabel="Remezclar canciones de los artistas elegidos"
+              >
+                <Ionicons name="shuffle" size={15} color="#061015" />
+                <Text style={styles.artistMixRemixText}>Remezclar</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+        </View>
       ) : null}
     </View>
   ) : null;
@@ -501,6 +637,73 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     },
     [pauseForExternalPlayback, recordYouTubeSeed]
   );
+
+  const handleBuildArtistMix = async () => {
+    const selectedChannels = youtubeSubscriptions
+      .filter((channel) => selectedArtistIds.includes(channel.id))
+      .slice(0, 12);
+    if (selectedChannels.length === 0 || artistMixLoading) return;
+    setArtistMixLoading(true);
+    setArtistMixError(null);
+    try {
+      const token = await getValidGoogleAccessToken();
+      if (!token) {
+        setArtistMixError('Vuelve a conectar Google para cargar las canciones de tus canales.');
+        return;
+      }
+      const channelQueues = await Promise.all(selectedChannels.map(async (channel) => {
+        if (channel.uploadsPlaylistId) {
+          try {
+            const page = await fetchYouTubeArtistMusicPage(token, channel.uploadsPlaylistId);
+            if (page.videos.length > 0) return page.videos;
+          } catch {
+            // Fall back to music search for channels whose upload list is unavailable.
+          }
+        }
+        try {
+          const candidates = await searchYouTubeMusic(token, channel.title, 20);
+          return await filterYouTubeMusicSongs(token, candidates, null);
+        } catch {
+          return [] as YouTubeVideoItem[];
+        }
+      }));
+      const unique = new Map<string, YouTubeVideoItem>();
+      channelQueues.flat().forEach((video) => unique.set(video.id, video));
+      const mixed = shuffleVideos(Array.from(unique.values()));
+      if (mixed.length === 0) {
+        setArtistMixError('No encontramos canciones válidas en los canales seleccionados.');
+        return;
+      }
+      const channelNames = selectedChannels.map((channel) => channel.title);
+      setArtistMixVideos(mixed);
+      setArtistMixChannelNames(channelNames.join(' • '));
+      setIsArtistResultView(false);
+      setSearchResults(null);
+      setSelectedPlaylist(null);
+      setArtistMixError(null);
+      playFromQueue(videosToMediaQueue(mixed), 0, channelNames.join(', '));
+      setIsArtistMixPickerOpen(false);
+    } catch (error) {
+      setArtistMixError(
+        error instanceof Error && error.message === 'SESSION_EXPIRED'
+          ? 'Tu sesión de Google expiró. Vuelve a conectarla e inténtalo otra vez.'
+          : 'No se pudo crear la mezcla. Revisa tu conexión e inténtalo otra vez.'
+      );
+    } finally {
+      setArtistMixLoading(false);
+    }
+  };
+
+  const handleRemixArtistMix = () => {
+    if (artistMixVideos.length === 0) return;
+    const previousFirstId = artistMixVideos[0]?.id;
+    const remixed = shuffleVideos(artistMixVideos);
+    if (remixed.length > 1 && remixed[0]?.id === previousFirstId) {
+      remixed.push(remixed.shift() as YouTubeVideoItem);
+    }
+    setArtistMixVideos(remixed);
+    playFromQueue(videosToMediaQueue(remixed), 0, artistMixChannelNames || 'Mezcla de artistas');
+  };
 
   const playNextYoutube = useCallback(async () => {
     const q = ytQueueRef.current;
@@ -1218,13 +1421,49 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             ) : null}
           </View>
           {isDesktopWeb && !compact && (
+            artistMixVideos.length > 0 ||
             (isArtistResultView && searchResults !== null) ||
             ((activeFilter === 'home' || activeFilter === 'likes') &&
               googleAccessToken &&
               (youtubeRecommended.length > 0 || youtubeMixLoading))
           ) ? (
             <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 82, width: Math.min(windowWidth * 0.3, 420) }]}>
-              {isArtistResultView && searchResults ? (
+              {artistMixVideos.length > 0 ? (
+                <>
+                  <View style={styles.desktopQueueHeader}>
+                    <View style={styles.desktopQueueHeading}>
+                      <Text style={styles.desktopQueueTitle}>Mezcla de artistas</Text>
+                      <Text style={styles.desktopQueueSubtitle} numberOfLines={1}>
+                        {artistMixVideos.length} canciones • {artistMixChannelNames}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.artistMixRemixButton}
+                      onPress={() => void handleRemixArtistMix()}
+                      accessibilityRole="button"
+                      accessibilityLabel="Remezclar la cola de artistas"
+                    >
+                      <Ionicons name="shuffle" size={14} color="#061015" />
+                      <Text style={styles.artistMixRemixText}>Remezclar</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
+                    {artistMixVideos.map((video, index) => (
+                      <VideoTrackRow
+                        key={`artist-mix-queue-${video.id}`}
+                        video={video}
+                        isActive={activeMedia.id === video.id}
+                        accentColor={accentColor}
+                        onPress={() => playFromQueue(
+                          videosToMediaQueue(artistMixVideos),
+                          index,
+                          video.channelTitle
+                        )}
+                      />
+                    ))}
+                  </ScrollView>
+                </>
+              ) : isArtistResultView && searchResults ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
@@ -1332,6 +1571,41 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               ) : null}
             </View>
           ) : null}
+          </View>
+        ) : null}
+
+        {!compact && !isDesktopWeb && artistMixVideos.length > 0 ? (
+          <View style={styles.section}>
+            <View style={styles.artistMixTracksHeader}>
+              <View style={styles.artistMixReadyMeta}>
+                <Text style={styles.sectionTitle}>Mezcla de artistas</Text>
+                <Text style={styles.sectionSubtitle} numberOfLines={1}>
+                  {artistMixVideos.length} canciones • {artistMixChannelNames}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.artistMixRemixButton}
+                onPress={() => void handleRemixArtistMix()}
+                accessibilityRole="button"
+                accessibilityLabel="Remezclar canciones de los artistas elegidos"
+              >
+                <Ionicons name="shuffle" size={15} color="#061015" />
+                <Text style={styles.artistMixRemixText}>Remezclar</Text>
+              </TouchableOpacity>
+            </View>
+            {artistMixVideos.map((video, index) => (
+              <VideoTrackRow
+                key={`artist-mix-mobile-${video.id}`}
+                video={video}
+                isActive={activeMedia?.id === video.id}
+                accentColor={accentColor}
+                onPress={() => playFromQueue(
+                  videosToMediaQueue(artistMixVideos),
+                  index,
+                  video.channelTitle
+                )}
+              />
+            ))}
           </View>
         ) : null}
 
@@ -2392,6 +2666,145 @@ const styles = StyleSheet.create({
   playlistSectionTitle: {
     flex: 1,
     marginBottom: 0,
+  },
+  artistMixCard: {
+    marginTop: 12,
+    padding: 11,
+    borderRadius: 15,
+    backgroundColor: 'rgba(17, 20, 31, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(55, 221, 231, 0.24)',
+  },
+  artistMixToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 42,
+  },
+  artistMixToggleIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(55, 221, 231, 0.12)',
+  },
+  artistMixToggleTextWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  artistMixToggleTitle: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  artistMixToggleSubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  artistMixPicker: {
+    marginTop: 9,
+    paddingTop: 9,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.08)',
+  },
+  artistMixHint: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    marginBottom: 6,
+  },
+  artistMixChannelList: {
+    maxHeight: 260,
+  },
+  artistMixChannelRow: {
+    minHeight: 43,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 7,
+    borderRadius: 10,
+  },
+  artistMixChannelRowSelected: {
+    backgroundColor: 'rgba(55, 221, 231, 0.1)',
+  },
+  artistMixAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+  },
+  artistMixChannelName: {
+    flex: 1,
+    color: COLORS.text,
+    fontSize: 12,
+  },
+  artistMixError: {
+    color: '#FF7389',
+    fontSize: 11,
+    marginTop: 7,
+  },
+  artistMixBuildButton: {
+    minHeight: 38,
+    marginTop: 9,
+    paddingHorizontal: 13,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: COLORS.cyan,
+  },
+  artistMixBuildButtonDisabled: {
+    opacity: 0.48,
+  },
+  artistMixBuildButtonText: {
+    color: '#061015',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  artistMixReadyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    paddingTop: 9,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.08)',
+  },
+  artistMixReadyMeta: {
+    flex: 1,
+    minWidth: 0,
+  },
+  artistMixReadyTitle: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  artistMixReadySubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 10,
+    marginTop: 2,
+  },
+  artistMixRemixButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 15,
+    backgroundColor: '#FFFFFF',
+  },
+  artistMixRemixText: {
+    color: '#061015',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  artistMixTracksHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 9,
   },
   sectionSubtitle: {
     color: COLORS.textMuted,
