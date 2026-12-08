@@ -63,8 +63,8 @@ function MainShell() {
 
       {!isWeb ? <MiniPlayer onOpenFullPlayer={() => setShowFullPlayer(true)} /> : null}
 
-      {/* Bottom Tab Bar */}
-      <View style={[styles.tabBar, { borderTopColor: `${accentColor}38` }]}>
+      {/* The web has only YouTube, so omit its fixed tab bar to free space for lists. */}
+      {!isWeb ? <View style={[styles.tabBar, { borderTopColor: `${accentColor}38` }]}>
         {!isWeb ? (
           <>
             <TabButton
@@ -96,7 +96,7 @@ function MainShell() {
           activeColor={COLORS.red}
           onPress={() => setActiveTab('youtube')}
         />
-      </View>
+      </View> : null}
 
       {!isWeb ? (
         <NowPlayingModal
