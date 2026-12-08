@@ -257,7 +257,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
   const hasDesktopQueue = isDesktopWeb && (
     (mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0) ||
-    (mobileWebMusicMode === 'individual' && isArtistResultView && searchResults !== null) ||
+    (mobileWebMusicMode === 'individual' &&
+      (youtubeSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
     (mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') &&
       Boolean(googleAccessToken) &&
       (youtubeRecommended.length > 0 || youtubeMixLoading))
@@ -1579,7 +1580,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
           {isDesktopWeb && !compact && (
             (mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0) ||
-            (mobileWebMusicMode === 'individual' && isArtistResultView && searchResults !== null) ||
+            (mobileWebMusicMode === 'individual' &&
+              (youtubeSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
             (mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') &&
               googleAccessToken &&
               (youtubeRecommended.length > 0 || youtubeMixLoading))
@@ -1628,6 +1630,12 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                       <Text style={styles.desktopQueueSubtitle}>
                         {searchResults.length} {searchResults.length === 1 ? 'canción' : 'canciones'}
                       </Text>
+                      <TouchableOpacity
+                        onPress={() => { setIsArtistResultView(false); setSearchResults(null); setArtistSearchError(null); }}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.linkAction}>Cambiar artista</Text>
+                      </TouchableOpacity>
                     </View>
                     <View style={styles.artistSortWrap}>
                       <TouchableOpacity
@@ -1662,6 +1670,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                       ) : null}
                     </View>
                   </View>
+                  {busyInner && searchResults.length === 0 ? (
+                    <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Buscando canciones…</Text></View>
+                  ) : null}
+                  {artistSearchError ? <Text style={styles.artistSearchError}>{artistSearchError}</Text> : null}
                   <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
                     {visibleSearchResults?.map((video) => (
                       <VideoTrackRow
@@ -1686,6 +1698,45 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                         <Text style={styles.artistLoadMoreText}>{isLoadingMoreArtistSongs ? 'Cargando…' : 'Cargar más'}</Text>
                       </TouchableOpacity>
                     ) : null}
+                  </ScrollView>
+                </>
+              ) : mobileWebMusicMode === 'individual' ? (
+                <>
+                  <View style={styles.desktopQueueHeader}>
+                    <View style={styles.desktopQueueHeading}>
+                      <Text style={styles.desktopQueueTitle}>Artistas y canales</Text>
+                      <Text style={styles.desktopQueueSubtitle}>
+                        {youtubeSubscriptions.length} canales seguidos • Elige uno
+                      </Text>
+                    </View>
+                  </View>
+                  <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
+                    {youtubeLoading && youtubeSubscriptions.length === 0 ? (
+                      <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Cargando canales…</Text></View>
+                    ) : youtubeSubscriptions.length > 0 ? youtubeSubscriptions.map((channel) => (
+                      <TouchableOpacity
+                        key={`desktop-artist-choice-${channel.id}`}
+                        style={styles.trackRow}
+                        onPress={() => void handleArtistPress(channel)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Ver canciones de ${channel.title}`}
+                      >
+                        {channel.thumbnailUrl ? (
+                          <Image source={{ uri: channel.thumbnailUrl }} style={styles.rowThumb} />
+                        ) : (
+                          <View style={[styles.rowThumb, styles.thumbFallback]}><Ionicons name="person" size={20} color="#FFF" /></View>
+                        )}
+                        <View style={styles.rowMeta}>
+                          <Text style={styles.rowTitle} numberOfLines={1}>{channel.title}</Text>
+                          <Text style={styles.rowSub} numberOfLines={1}>
+                            {channel.isMusicChannel ? 'Artista seguido' : 'Canal seguido'}
+                          </Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={17} color={COLORS.cyan} />
+                      </TouchableOpacity>
+                    )) : (
+                      <Text style={styles.mobileWebEmptyText}>No hay canales seguidos disponibles en esta cuenta.</Text>
+                    )}
                   </ScrollView>
                 </>
               ) : mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') && googleAccessToken ? (
