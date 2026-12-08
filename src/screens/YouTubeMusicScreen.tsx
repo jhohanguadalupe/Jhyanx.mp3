@@ -40,6 +40,7 @@ const APP_REFERER_ORIGIN = 'https://com.pulsebeat.personalplayer';
 
 type YtMoodFilter = 'home' | 'likes' | 'playlists' | 'channels' | 'saved';
 type ArtistSortOrder = 'popular' | 'newest' | 'oldest';
+type MobileWebMusicMode = 'tastes' | 'artistMix' | 'individual';
 type TvYouTubeListKey = 'search' | 'playlist' | 'playlists' | 'channels' | 'mix' | 'likes' | 'saved';
 
 const TV_YOUTUBE_BATCH_SIZE = 12;
@@ -184,6 +185,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const tvVideoWidth = Math.min(windowWidth - 32, windowHeight * 0.74 * (16 / 9));
   const tvVideoHeight = tvVideoWidth * (9 / 16);
   const isDesktopWeb = Platform.OS === 'web' && windowWidth >= 1000;
+  const isMobileWeb = Platform.OS === 'web' && windowWidth < 1000;
 
   const {
     accentColor,
@@ -237,6 +239,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [artistMixChannelNames, setArtistMixChannelNames] = useState('');
   const [artistMixLoading, setArtistMixLoading] = useState(false);
   const [artistMixError, setArtistMixError] = useState<string | null>(null);
+  const [mobileWebMusicMode, setMobileWebMusicMode] = useState<MobileWebMusicMode>('tastes');
   const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
   const [artistSearchError, setArtistSearchError] = useState<string | null>(null);
   const [isArtistResultView, setIsArtistResultView] = useState(false);
@@ -280,6 +283,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const webIframeRef = useRef<any>(null);
   const mainScrollRef = useRef<any>(null);
+  const playlistSectionRef = useRef<any>(null);
+  const mobileWebModesRef = useRef<any>(null);
   const nativeWebViewRef = useRef<any>(null);
   const webAckRef = useRef(false);
   const webRegisterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -298,6 +303,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         const ids = current?.storageKey === artistMixSelectionStorageKey ? current.ids : [];
         return { storageKey: artistMixSelectionStorageKey, ids: update(ids) };
       });
+      setArtistMixVideos([]);
+      setArtistMixChannelNames('');
     },
     [artistMixSelectionStorageKey]
   );
@@ -455,7 +462,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const youtubePlaylistSection = (activeFilter === 'home' || activeFilter === 'playlists') &&
     (youtubePlaylists.length > 0 || youtubeSubscriptions.length > 0) ? (
-    <View style={styles.section}>
+    <View ref={playlistSectionRef} style={styles.section}>
       <TouchableOpacity
         style={styles.sectionHeader}
         onPress={() => setIsPlaylistSectionExpanded((expanded) => !expanded)}
@@ -936,6 +943,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const handleArtistPress = async (artist: YouTubeSubscriptionItem) => {
     const artistName = artist.title;
+    if (isMobileWeb) setMobileWebMusicMode('individual');
     recordYouTubeSeed(artistName);
     setIsArtistResultView(true);
     setArtistResultName(artistName);
@@ -958,7 +966,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           setArtistSearchError(
             'Conecta tu cuenta de Google para mostrar la música de este artista dentro de la página.'
           );
-          requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+          requestAnimationFrame(() => isMobileWeb
+            ? mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+            : mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
         } else {
           Alert.alert(
             'Inicia sesión con Google',
@@ -1000,7 +1010,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         setArtistSearchError(`No encontramos canciones recientes de ${artistName}.`);
       }
       if (Platform.OS === 'web') {
-        requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+        requestAnimationFrame(() => isMobileWeb
+          ? mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+          : mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
       }
     } catch (error) {
       if (Platform.OS === 'web') {
@@ -1010,7 +1022,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             ? 'Tu sesión de Google expiró. Vuelve a conectarla para buscar canciones aquí.'
             : 'No se pudieron cargar las canciones de este artista. Revisa tu conexión e inténtalo de nuevo.'
         );
-        requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+        requestAnimationFrame(() => isMobileWeb
+          ? mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+          : mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
       } else {
         Alert.alert(
           'No se pudieron cargar las canciones',
@@ -1160,6 +1174,17 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     } catch {
       Alert.alert('Error', 'No se pudo abrir el enlace externo.');
     }
+  };
+
+  const openArtistPicker = () => {
+    setMobileWebMusicMode('artistMix');
+    setActiveFilter('home');
+    setIsPlaylistSectionExpanded(true);
+    setIsArtistMixPickerOpen(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      playlistSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }));
   };
 
   return (
@@ -1624,7 +1649,244 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : null}
 
-        {!compact && !isDesktopWeb && artistMixVideos.length > 0 ? (
+        {isMobileWeb && !compact && activeMedia ? (
+          <View ref={mobileWebModesRef} style={styles.mobileWebModes}>
+            <View style={styles.mobileWebModeTabs}>
+              {([
+                ['tastes', 'Tus gustos'],
+                ['artistMix', 'Mezcla de artistas'],
+                ['individual', 'Artista individual'],
+              ] as const).map(([mode, label]) => (
+                <TouchableOpacity
+                  key={mode}
+                  style={[styles.mobileWebModeTab, mobileWebMusicMode === mode && styles.mobileWebModeTabActive]}
+                  onPress={() => {
+                    setMobileWebMusicMode(mode);
+                    if (
+                      mode === 'artistMix' && artistSelectionLoaded &&
+                      selectedArtistIds.length > 0 && artistMixVideos.length === 0 &&
+                      !artistMixLoading && youtubeSubscriptions.length > 0
+                    ) {
+                      void handleBuildArtistMix();
+                    }
+                  }}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: mobileWebMusicMode === mode }}
+                >
+                  <Text style={[styles.mobileWebModeTabText, mobileWebMusicMode === mode && styles.mobileWebModeTabTextActive]}>
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {mobileWebMusicMode === 'tastes' ? (
+              <View style={styles.mobileWebModeContent}>
+                <View style={styles.mobileWebModeHeader}>
+                  <View style={styles.artistMixReadyMeta}>
+                    <Text style={styles.sectionTitle}>Para ti • Según tus gustos</Text>
+                    <Text style={styles.sectionSubtitle}>
+                      {youtubeRecommended.length} canciones • Se remezcla al terminar
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.artistMixRemixButton}
+                    onPress={() => void refreshYouTubeMix()}
+                    disabled={youtubeMixLoading || !googleAccessToken}
+                    accessibilityLabel="Remezclar tus gustos y preferencias"
+                  >
+                    {youtubeMixLoading ? <ActivityIndicator size="small" color="#061015" /> : <Ionicons name="shuffle" size={15} color="#061015" />}
+                    <Text style={styles.artistMixRemixText}>Mezclar</Text>
+                  </TouchableOpacity>
+                </View>
+                {!googleAccessToken ? (
+                  <Text style={styles.mobileWebEmptyText}>Conecta Google para mostrar tu música según tus gustos y preferencias.</Text>
+                ) : youtubeMixLoading && youtubeRecommended.length === 0 ? (
+                  <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Preparando tus gustos…</Text></View>
+                ) : youtubeRecommended.length > 0 ? (
+                  visibleRecommended.map((video) => (
+                    <VideoTrackRow
+                      key={`mobile-tastes-${video.id}`}
+                      video={video}
+                      isActive={activeMedia.id === video.id}
+                      accentColor={accentColor}
+                      onPress={() => playFromQueue(
+                        videosToMediaQueue(youtubeRecommended),
+                        youtubeRecommended.findIndex((item) => item.id === video.id),
+                        video.channelTitle,
+                        'mix'
+                      )}
+                    />
+                  ))
+                ) : (
+                  <Text style={styles.mobileWebEmptyText}>Todavía no hay suficientes canciones para armar tus recomendaciones.</Text>
+                )}
+              </View>
+            ) : null}
+
+            {mobileWebMusicMode === 'artistMix' ? (
+              <View style={styles.mobileWebModeContent}>
+                {!artistSelectionLoaded ? (
+                  <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Cargando tu selección guardada…</Text></View>
+                ) : selectedArtistIds.length === 0 ? (
+                  <View style={styles.mobileWebEmptyCard}>
+                    <Ionicons name="people-outline" size={27} color={COLORS.cyan} />
+                    <Text style={styles.mobileWebEmptyTitle}>Elige tus artistas</Text>
+                    <Text style={styles.mobileWebEmptyText}>Selecciona canales que sigues para crear una mezcla con sus canciones.</Text>
+                    <TouchableOpacity style={styles.artistMixBuildButton} onPress={openArtistPicker}>
+                      <Ionicons name="checkbox-outline" size={16} color="#061015" />
+                      <Text style={styles.artistMixBuildButtonText}>Elegir artistas</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : artistMixVideos.length === 0 ? (
+                  <View style={styles.mobileWebEmptyCard}>
+                    <Text style={styles.mobileWebEmptyTitle}>Mezcla guardada</Text>
+                    <Text style={styles.mobileWebEmptyText}>
+                      {selectedArtistIds.length} canales elegidos. Carga sus canciones para reproducirlas al azar.
+                    </Text>
+                    {artistMixError ? <Text style={styles.artistMixError}>{artistMixError}</Text> : null}
+                    <TouchableOpacity
+                      style={styles.artistMixBuildButton}
+                      onPress={() => void handleBuildArtistMix()}
+                      disabled={artistMixLoading || youtubeSubscriptions.length === 0 || !artistSelectionLoaded}
+                    >
+                      {artistMixLoading ? <ActivityIndicator size="small" color="#061015" /> : <Ionicons name="play" size={15} color="#061015" />}
+                      <Text style={styles.artistMixBuildButtonText}>
+                        {artistMixLoading ? 'Cargando canciones…' : youtubeSubscriptions.length === 0 ? 'Cargando canales…' : 'Crear mezcla'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.mobileWebTextButton} onPress={openArtistPicker}>
+                      <Text style={styles.linkAction}>Cambiar artistas seleccionados</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <>
+                    <View style={styles.mobileWebModeHeader}>
+                      <View style={styles.artistMixReadyMeta}>
+                        <Text style={styles.sectionTitle}>Mezcla de artistas</Text>
+                        <Text style={styles.sectionSubtitle} numberOfLines={1}>
+                          {artistMixVideos.length} canciones • {artistMixChannelNames}
+                        </Text>
+                      </View>
+                      <TouchableOpacity style={styles.artistMixRemixButton} onPress={handleRemixArtistMix}>
+                        <Ionicons name="shuffle" size={15} color="#061015" />
+                        <Text style={styles.artistMixRemixText}>Remezclar</Text>
+                      </TouchableOpacity>
+                    </View>
+                    {artistMixVideos.map((video, index) => (
+                      <VideoTrackRow
+                        key={`mobile-artist-mix-${video.id}`}
+                        video={video}
+                        isActive={activeMedia.id === video.id}
+                        accentColor={accentColor}
+                        onPress={() => playFromQueue(videosToMediaQueue(artistMixVideos), index, video.channelTitle)}
+                      />
+                    ))}
+                    <TouchableOpacity style={styles.mobileWebTextButton} onPress={openArtistPicker}>
+                      <Text style={styles.linkAction}>Cambiar artistas seleccionados</Text>
+                    </TouchableOpacity>
+                  </>
+                )}
+              </View>
+            ) : null}
+
+            {mobileWebMusicMode === 'individual' ? (
+              <View style={styles.mobileWebModeContent}>
+                {isArtistResultView ? (
+                  <>
+                    <View style={styles.mobileWebModeHeader}>
+                      <View style={styles.artistMixReadyMeta}>
+                        <Text style={styles.sectionTitle} numberOfLines={1}>{artistResultName || 'Artista individual'}</Text>
+                        <Text style={styles.sectionSubtitle}>
+                          {searchResults?.length || 0} canciones cargadas
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.mobileWebTextButton}
+                        onPress={() => { setIsArtistResultView(false); setSearchResults(null); setArtistSearchError(null); }}
+                      >
+                        <Text style={styles.linkAction}>Cambiar</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={styles.artistResultsToolbar}>
+                      <Text style={styles.artistResultCount}>Ordenar por:</Text>
+                      <View style={styles.artistSortWrap}>
+                        <TouchableOpacity style={styles.artistSortButton} onPress={() => setIsArtistSortMenuOpen((open) => !open)}>
+                          <Ionicons name="swap-vertical" size={14} color={COLORS.cyan} />
+                          <Text style={styles.artistSortButtonText}>
+                            {artistSortOrder === 'popular' ? 'Popularidad' : artistSortOrder === 'newest' ? 'Recientes' : 'Antiguas'}
+                          </Text>
+                          <Ionicons name={isArtistSortMenuOpen ? 'chevron-up' : 'chevron-down'} size={12} color={COLORS.textSecondary} />
+                        </TouchableOpacity>
+                        {isArtistSortMenuOpen ? (
+                          <View style={styles.artistSortMenu}>
+                            {([
+                              ['popular', 'Más populares', 'trending-up'],
+                              ['newest', 'Más recientes', 'time-outline'],
+                              ['oldest', 'Más antiguas', 'hourglass-outline'],
+                            ] as const).map(([value, label, icon]) => (
+                              <TouchableOpacity
+                                key={`mobile-sort-${value}`}
+                                style={[styles.artistSortOption, artistSortOrder === value && styles.artistSortOptionActive]}
+                                onPress={() => { setArtistSortOrder(value); setIsArtistSortMenuOpen(false); }}
+                              >
+                                <Ionicons name={icon} size={15} color={artistSortOrder === value ? COLORS.cyan : COLORS.textSecondary} />
+                                <Text style={[styles.artistSortOptionText, artistSortOrder === value && styles.artistSortOptionTextActive]}>{label}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        ) : null}
+                      </View>
+                    </View>
+                    {busyInner && (!searchResults || searchResults.length === 0) ? (
+                      <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Buscando canciones…</Text></View>
+                    ) : null}
+                    {artistSearchError ? <Text style={styles.artistSearchError}>{artistSearchError}</Text> : null}
+                    {visibleSearchResults?.map((video, index) => (
+                      <VideoTrackRow
+                        key={`mobile-individual-${video.id}`}
+                        video={video}
+                        isActive={activeMedia.id === video.id}
+                        accentColor={accentColor}
+                        onPress={() => playFromQueue(
+                          videosToMediaQueue(orderedSearchResults || []),
+                          Math.max(0, (orderedSearchResults || []).findIndex((item) => item.id === video.id)),
+                          video.channelTitle
+                        )}
+                      />
+                    ))}
+                    {artistNextPageToken ? (
+                      <TouchableOpacity style={styles.artistLoadMoreButton} onPress={() => void handleLoadMoreArtistSongs()} disabled={isLoadingMoreArtistSongs}>
+                        {isLoadingMoreArtistSongs ? <ActivityIndicator size="small" color={COLORS.cyan} /> : <Ionicons name="chevron-down" size={16} color={COLORS.cyan} />}
+                        <Text style={styles.artistLoadMoreText}>{isLoadingMoreArtistSongs ? 'Cargando…' : 'Cargar más canciones'}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </>
+                ) : youtubeSubscriptions.map((channel) => (
+                  <TouchableOpacity
+                    key={`mobile-individual-channel-${channel.id}`}
+                    style={styles.trackRow}
+                    onPress={() => void handleArtistPress(channel)}
+                    accessibilityRole="button"
+                  >
+                    {channel.thumbnailUrl ? (
+                      <Image source={{ uri: channel.thumbnailUrl }} style={styles.rowThumb} />
+                    ) : (
+                      <View style={[styles.rowThumb, styles.thumbFallback]}><Ionicons name="person" size={20} color="#FFF" /></View>
+                    )}
+                    <View style={styles.rowMeta}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>{channel.title}</Text>
+                      <Text style={styles.rowSub}>Ver canciones del canal</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {!compact && !isDesktopWeb && !isMobileWeb && artistMixVideos.length > 0 ? (
           <View style={styles.section}>
             <View style={styles.artistMixTracksHeader}>
               <View style={styles.artistMixReadyMeta}>
@@ -1695,7 +1957,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : null}
 
-        {searchResults && !(isDesktopWeb && activeMedia && isArtistResultView) ? (
+        {searchResults && !(isDesktopWeb && activeMedia && isArtistResultView) && !(isMobileWeb && isArtistResultView) ? (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>
@@ -1986,7 +2248,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               </View>
             ) : null}
 
-            {!(isDesktopWeb && activeMedia) &&
+            {!isMobileWeb &&
+            !(isDesktopWeb && activeMedia) &&
             (activeFilter === 'home' || activeFilter === 'likes') &&
             googleAccessToken &&
             (youtubeRecommended.length > 0 || youtubeMixLoading) ? (
@@ -2855,6 +3118,81 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginBottom: 9,
+  },
+  mobileWebModes: {
+    marginTop: 10,
+    marginBottom: 14,
+  },
+  mobileWebModeTabs: {
+    flexDirection: 'row',
+    gap: 6,
+    padding: 5,
+    borderRadius: 15,
+    backgroundColor: 'rgba(12, 13, 21, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.09)',
+  },
+  mobileWebModeTab: {
+    flex: 1,
+    minHeight: 40,
+    paddingHorizontal: 5,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 11,
+  },
+  mobileWebModeTabActive: {
+    backgroundColor: 'rgba(255, 59, 92, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 59, 92, 0.42)',
+  },
+  mobileWebModeTabText: {
+    color: COLORS.textMuted,
+    fontSize: 10.5,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  mobileWebModeTabTextActive: {
+    color: '#FFFFFF',
+  },
+  mobileWebModeContent: {
+    marginTop: 10,
+    padding: 11,
+    borderRadius: 15,
+    backgroundColor: 'rgba(13, 14, 23, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  mobileWebModeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  mobileWebEmptyCard: {
+    alignItems: 'center',
+    paddingVertical: 16,
+    paddingHorizontal: 12,
+  },
+  mobileWebEmptyTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+    marginTop: 7,
+    textAlign: 'center',
+  },
+  mobileWebEmptyText: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 5,
+    textAlign: 'center',
+  },
+  mobileWebTextButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sectionSubtitle: {
     color: COLORS.textMuted,
