@@ -15,6 +15,7 @@ import {
   useWindowDimensions,
   View,
   DeviceEventEmitter,
+  findNodeHandle,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -186,6 +187,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const tvVideoHeight = tvVideoWidth * (9 / 16);
   const isDesktopWeb = Platform.OS === 'web' && windowWidth >= 1000;
   const isMobileWeb = Platform.OS === 'web' && windowWidth < 1000;
+  const isAppPhone = Platform.OS !== 'web' && !Platform.isTV;
+  const isPhoneExperience = isMobileWeb || isAppPhone;
 
   const {
     accentColor,
@@ -941,9 +944,27 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     };
   }, []);
 
+  const scrollToListeningModes = () => {
+    requestAnimationFrame(() => {
+      if (isMobileWeb) {
+        mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+      if (!isAppPhone) return;
+      const scrollNode = findNodeHandle(mainScrollRef.current);
+      if (scrollNode) {
+        mobileWebModesRef.current?.measureLayout?.(
+          scrollNode,
+          (_x: number, y: number) => mainScrollRef.current?.scrollTo({ y, animated: true }),
+          () => {}
+        );
+      }
+    });
+  };
+
   const handleArtistPress = async (artist: YouTubeSubscriptionItem) => {
     const artistName = artist.title;
-    if (isMobileWeb) setMobileWebMusicMode('individual');
+    if (isPhoneExperience) setMobileWebMusicMode('individual');
     recordYouTubeSeed(artistName);
     setIsArtistResultView(true);
     setArtistResultName(artistName);
@@ -966,10 +987,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           setArtistSearchError(
             'Conecta tu cuenta de Google para mostrar la música de este artista dentro de la página.'
           );
-          requestAnimationFrame(() => isMobileWeb
-            ? mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
-            : mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+          if (isPhoneExperience) scrollToListeningModes();
+          else requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
         } else {
+          if (isPhoneExperience) scrollToListeningModes();
           Alert.alert(
             'Inicia sesión con Google',
             'Vuelve a conectar tu cuenta para cargar las canciones de este artista.'
@@ -1009,10 +1030,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       if (Platform.OS === 'web' && results.length === 0 && !nextPageToken) {
         setArtistSearchError(`No encontramos canciones recientes de ${artistName}.`);
       }
-      if (Platform.OS === 'web') {
-        requestAnimationFrame(() => isMobileWeb
-          ? mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
-          : mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+      if (isPhoneExperience) {
+        scrollToListeningModes();
+      } else if (Platform.OS === 'web') {
+        requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
       }
     } catch (error) {
       if (Platform.OS === 'web') {
@@ -1022,10 +1043,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             ? 'Tu sesión de Google expiró. Vuelve a conectarla para buscar canciones aquí.'
             : 'No se pudieron cargar las canciones de este artista. Revisa tu conexión e inténtalo de nuevo.'
         );
-        requestAnimationFrame(() => isMobileWeb
-          ? mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
-          : mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+        if (isPhoneExperience) scrollToListeningModes();
+        else requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
       } else {
+        if (isPhoneExperience) scrollToListeningModes();
         Alert.alert(
           'No se pudieron cargar las canciones',
           'Revisa tu conexión o vuelve a conectar Google e inténtalo de nuevo.'
@@ -1181,10 +1202,13 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     setActiveFilter('home');
     setIsPlaylistSectionExpanded(true);
     setIsArtistMixPickerOpen(true);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      mobileWebModesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-      playlistSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-    }));
+    if (isMobileWeb) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        playlistSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      }));
+    } else if (isAppPhone) {
+      requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+    }
   };
 
   return (
@@ -1649,7 +1673,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : null}
 
-        {isMobileWeb && !compact && activeMedia ? (
+        {isPhoneExperience && !compact && activeMedia ? (
           <View ref={mobileWebModesRef} style={styles.mobileWebModes}>
             <View style={styles.mobileWebModeTabs}>
               {([
@@ -1886,7 +1910,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : null}
 
-        {!compact && !isDesktopWeb && !isMobileWeb && artistMixVideos.length > 0 ? (
+        {!compact && !isDesktopWeb && !isPhoneExperience && artistMixVideos.length > 0 ? (
           <View style={styles.section}>
             <View style={styles.artistMixTracksHeader}>
               <View style={styles.artistMixReadyMeta}>
@@ -1957,7 +1981,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : null}
 
-        {searchResults && !(isDesktopWeb && activeMedia && isArtistResultView) && !(isMobileWeb && isArtistResultView) ? (
+        {searchResults && !(isDesktopWeb && activeMedia && isArtistResultView) && !(isPhoneExperience && isArtistResultView) ? (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>
@@ -2248,7 +2272,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               </View>
             ) : null}
 
-            {!isMobileWeb &&
+            {!isPhoneExperience &&
             !(isDesktopWeb && activeMedia) &&
             (activeFilter === 'home' || activeFilter === 'likes') &&
             googleAccessToken &&
