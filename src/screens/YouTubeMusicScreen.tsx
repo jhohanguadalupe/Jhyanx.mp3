@@ -26,6 +26,7 @@ import {
   fetchYouTubePlaylistVideos,
   searchYouTubeMusic,
   type YouTubePlaylistItem,
+  type YouTubeSubscriptionItem,
   type YouTubeVideoItem,
 } from '../services/youtubeApi';
 import { COLORS } from '../theme/colors';
@@ -560,7 +561,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     };
   }, []);
 
-  const handleArtistPress = async (artistName: string, fallbackUrl: string) => {
+  const handleArtistPress = async (artist: YouTubeSubscriptionItem) => {
+    const artistName = artist.title;
     recordYouTubeSeed(artistName);
     if (Platform.OS === 'web') {
       setActiveFilter('home');
@@ -579,14 +581,33 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           );
           requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
         } else {
-          openExternalUrl(fallbackUrl);
+          Alert.alert(
+            'Inicia sesión con Google',
+            'Vuelve a conectar tu cuenta para cargar las canciones de este artista.'
+          );
         }
         return;
       }
-      const results = await searchYouTubeMusic(token, artistName, 16);
+      let results: YouTubeVideoItem[] = [];
+      let searchError: unknown = null;
+      try {
+        results = await searchYouTubeMusic(token, artistName, 16);
+      } catch (error) {
+        searchError = error;
+      }
+      // Search.list is expensive and can hit the YouTube API quota. If that
+      // happens, keep the artist in the app and use their uploads playlist.
+      if (results.length === 0 && artist.uploadsPlaylistId) {
+        try {
+          results = await fetchYouTubePlaylistVideos(token, artist.uploadsPlaylistId);
+        } catch (uploadsError) {
+          if (!searchError) searchError = uploadsError;
+        }
+      }
+      if (results.length === 0 && searchError) throw searchError;
       setSearchResults(results);
       if (Platform.OS === 'web' && results.length === 0) {
-        setArtistSearchError(`No encontramos canciones de ${artistName} en YouTube Music.`);
+        setArtistSearchError(`No encontramos canciones recientes de ${artistName}.`);
       }
       if (Platform.OS === 'web') {
         requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
@@ -597,11 +618,14 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         setArtistSearchError(
           message === 'SESSION_EXPIRED'
             ? 'Tu sesión de Google expiró. Vuelve a conectarla para buscar canciones aquí.'
-            : 'No se pudieron cargar las canciones de este artista. Inténtalo de nuevo.'
+            : 'No se pudieron cargar las canciones de este artista. Revisa tu conexión e inténtalo de nuevo.'
         );
         requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
       } else {
-        openExternalUrl(fallbackUrl);
+        Alert.alert(
+          'No se pudieron cargar las canciones',
+          'Revisa tu conexión o vuelve a conectar Google e inténtalo de nuevo.'
+        );
       }
     } finally {
       setBusyInner(false);
@@ -1229,7 +1253,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     <TouchableOpacity
                       key={sub.id}
                       style={styles.channelCard}
-                      onPress={() => void handleArtistPress(sub.title, sub.url)}
+                      onPress={() => void handleArtistPress(sub)}
                     >
                       {sub.thumbnailUrl ? (
                         <Image
