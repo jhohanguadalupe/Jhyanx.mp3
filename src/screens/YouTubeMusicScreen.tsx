@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   ActivityIndicator,
   AppState,
@@ -187,6 +188,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const {
     accentColor,
     googleAccessToken,
+    googleProfile,
     youtubeLikedVideos,
     youtubeRecommended,
     youtubePlaylists,
@@ -223,7 +225,14 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
   const [isPlaylistSectionExpanded, setIsPlaylistSectionExpanded] = useState(false);
   const [isArtistMixPickerOpen, setIsArtistMixPickerOpen] = useState(false);
-  const [selectedArtistIds, setSelectedArtistIds] = useState<string[]>([]);
+  const artistMixSelectionStorageKey = `pulsebeat.youtube.artistMix.selection.v1.${googleProfile?.id || 'guest'}`;
+  const [storedArtistSelection, setStoredArtistSelection] = useState<{
+    storageKey: string;
+    ids: string[];
+  } | null>(null);
+  const selectedArtistIds = storedArtistSelection?.storageKey === artistMixSelectionStorageKey
+    ? storedArtistSelection.ids
+    : [];
   const [artistMixVideos, setArtistMixVideos] = useState<YouTubeVideoItem[]>([]);
   const [artistMixChannelNames, setArtistMixChannelNames] = useState('');
   const [artistMixLoading, setArtistMixLoading] = useState(false);
@@ -281,6 +290,43 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const ytQueueSourceRef = useRef<'mix' | 'other'>(ytQueueSource);
   const autoPlayNextRef = useRef<boolean>(autoPlayNext);
   const playNonceRef = useRef<number>(playNonce);
+
+  const artistSelectionLoaded = storedArtistSelection?.storageKey === artistMixSelectionStorageKey;
+  const updateSelectedArtistIds = useCallback(
+    (update: (ids: string[]) => string[]) => {
+      setStoredArtistSelection((current) => {
+        const ids = current?.storageKey === artistMixSelectionStorageKey ? current.ids : [];
+        return { storageKey: artistMixSelectionStorageKey, ids: update(ids) };
+      });
+    },
+    [artistMixSelectionStorageKey]
+  );
+
+  useEffect(() => {
+    let active = true;
+    setStoredArtistSelection(null);
+    AsyncStorage.getItem(artistMixSelectionStorageKey)
+      .then((raw) => {
+        if (!active) return;
+        let ids: string[] = [];
+        try {
+          const parsed = raw ? JSON.parse(raw) : [];
+          if (Array.isArray(parsed)) ids = parsed.filter((id): id is string => typeof id === 'string');
+        } catch {
+          ids = [];
+        }
+        setStoredArtistSelection({ storageKey: artistMixSelectionStorageKey, ids: ids.slice(0, 12) });
+      })
+      .catch(() => {
+        if (active) setStoredArtistSelection({ storageKey: artistMixSelectionStorageKey, ids: [] });
+      });
+    return () => { active = false; };
+  }, [artistMixSelectionStorageKey]);
+
+  useEffect(() => {
+    if (!artistSelectionLoaded) return;
+    AsyncStorage.setItem(artistMixSelectionStorageKey, JSON.stringify(selectedArtistIds)).catch(() => {});
+  }, [artistMixSelectionStorageKey, artistSelectionLoaded, selectedArtistIds, storedArtistSelection]);
 
   useEffect(() => {
     activeMediaRef.current = activeMedia;
@@ -497,7 +543,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           {isArtistMixPickerOpen ? (
             <View style={styles.artistMixPicker}>
               <Text style={styles.artistMixHint}>
-                Selecciona hasta 12 canales para que la mezcla cargue rápido.
+                {artistSelectionLoaded
+                  ? 'Selecciona hasta 12 canales para que la mezcla cargue rápido.'
+                  : 'Cargando tu selección guardada…'}
               </Text>
               <ScrollView
                 style={styles.artistMixChannelList}
@@ -512,11 +560,12 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                       key={`artist-mix-${sub.id}`}
                       style={[styles.artistMixChannelRow, selected && styles.artistMixChannelRowSelected]}
                       onPress={() => {
+                        if (!artistSelectionLoaded) return;
                         if (selected) {
-                          setSelectedArtistIds((current) => current.filter((id) => id !== sub.id));
+                          updateSelectedArtistIds((current) => current.filter((id) => id !== sub.id));
                           setArtistMixError(null);
                         } else if (!atLimit) {
-                          setSelectedArtistIds((current) => current.includes(sub.id) || current.length >= 12
+                          updateSelectedArtistIds((current) => current.includes(sub.id) || current.length >= 12
                             ? current
                             : [...current, sub.id]);
                           setArtistMixError(null);
@@ -525,7 +574,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                         }
                       }}
                       accessibilityRole="checkbox"
-                      accessibilityState={{ checked: selected, disabled: !selected && atLimit }}
+                      accessibilityState={{ checked: selected, disabled: !artistSelectionLoaded }}
+                      disabled={!artistSelectionLoaded}
                     >
                       {sub.thumbnailUrl ? (
                         <Image source={{ uri: sub.thumbnailUrl }} style={styles.artistMixAvatar} />
@@ -548,10 +598,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               <TouchableOpacity
                 style={[
                   styles.artistMixBuildButton,
-                  (selectedArtistIds.length === 0 || artistMixLoading) && styles.artistMixBuildButtonDisabled,
+                  (!artistSelectionLoaded || selectedArtistIds.length === 0 || artistMixLoading) && styles.artistMixBuildButtonDisabled,
                 ]}
                 onPress={() => void handleBuildArtistMix()}
-                disabled={selectedArtistIds.length === 0 || artistMixLoading}
+                disabled={!artistSelectionLoaded || selectedArtistIds.length === 0 || artistMixLoading}
                 accessibilityRole="button"
               >
                 {artistMixLoading ? (
