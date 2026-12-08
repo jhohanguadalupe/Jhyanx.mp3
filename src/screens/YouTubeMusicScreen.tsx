@@ -24,6 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import {
   fetchYouTubePlaylistVideos,
+  filterYouTubeMusicSongs,
   searchYouTubeMusic,
   type YouTubePlaylistItem,
   type YouTubeSubscriptionItem,
@@ -588,18 +589,20 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         }
         return;
       }
-      let results: YouTubeVideoItem[] = [];
+      let candidates: YouTubeVideoItem[] = [];
       let searchError: unknown = null;
       try {
-        results = await searchYouTubeMusic(token, artistName, 16);
+        candidates = await searchYouTubeMusic(token, artistName, 16);
       } catch (error) {
         searchError = error;
       }
+      let results = await filterYouTubeMusicSongs(token, candidates);
       // Search.list is expensive and can hit the YouTube API quota. If that
-      // happens, keep the artist in the app and use their uploads playlist.
+      // happens, or has no songs at least 1:30 long, use the artist's uploads.
       if (results.length === 0 && artist.uploadsPlaylistId) {
         try {
-          results = await fetchYouTubePlaylistVideos(token, artist.uploadsPlaylistId);
+          candidates = await fetchYouTubePlaylistVideos(token, artist.uploadsPlaylistId);
+          results = await filterYouTubeMusicSongs(token, candidates);
         } catch (uploadsError) {
           if (!searchError) searchError = uploadsError;
         }

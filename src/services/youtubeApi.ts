@@ -48,6 +48,7 @@ const NON_SONG_TITLE_RE =
   /(megamix|opening|ending|theme song|1 hora|1 hour|2 horas|doble chileno|tributo|parodia|karaoke|reaction|reacci[oó]n|entrevista|interview|podcast|trailer|teaser|making of|vlog|detr[aá]s de|behind the scenes|concierto completo|en vivo completo)/i;
 
 const SPAM_COVER_CHANNEL_RE = /\b(covers duo|karaoke|parodia|doble|tributo)\b/i;
+const MIN_MUSIC_DURATION_SECONDS = 90;
 
 function parseIsoDurationSeconds(iso?: string): number {
   if (!iso) return 0;
@@ -333,9 +334,9 @@ async function filterValidMusicSongs(
         const channelTitle: string = item.snippet?.channelTitle || '';
         const seconds = parseIsoDurationSeconds(item.contentDetails?.duration);
 
-        // Must be official Music category (10), normal song duration (70s - 9m), not spam/cover/megamix
+        // Must be official Music category (10), at least 1:30 and at most 9m, not spam/cover/megamix
         if (categoryId !== '10') continue;
-        if (seconds > 0 && (seconds < 70 || seconds > 540)) continue;
+        if (seconds < MIN_MUSIC_DURATION_SECONDS || seconds > 540) continue;
         if (NON_SONG_TITLE_RE.test(title) || SPAM_COVER_CHANNEL_RE.test(channelTitle)) {
           continue;
         }
@@ -357,6 +358,18 @@ async function filterValidMusicSongs(
   }
 
   return validMap;
+}
+
+/** Returns only verified music videos that meet the minimum duration. */
+export async function filterYouTubeMusicSongs(
+  accessToken: string,
+  candidates: YouTubeVideoItem[]
+): Promise<YouTubeVideoItem[]> {
+  if (candidates.length === 0) return [];
+  const validMap = await filterValidMusicSongs(accessToken, candidates);
+  return candidates
+    .map((candidate) => validMap.get(candidate.id))
+    .filter((video): video is YouTubeVideoItem => Boolean(video));
 }
 
 /**
