@@ -23,6 +23,7 @@ import { GoogleSignInButton } from '../components/OAuthButtons';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import {
+  fetchYouTubeArtistMusicPage,
   fetchYouTubePlaylistVideos,
   filterYouTubeMusicSongs,
   searchYouTubeMusic,
@@ -37,6 +38,7 @@ const UntypedWebView: any = WebView;
 const APP_REFERER_ORIGIN = 'https://com.pulsebeat.personalplayer';
 
 type YtMoodFilter = 'home' | 'likes' | 'playlists' | 'channels' | 'saved';
+type ArtistSortOrder = 'popular' | 'newest' | 'oldest';
 type TvYouTubeListKey = 'search' | 'playlist' | 'playlists' | 'channels' | 'mix' | 'likes' | 'saved';
 
 const TV_YOUTUBE_BATCH_SIZE = 12;
@@ -214,6 +216,13 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [isPlaylistSectionExpanded, setIsPlaylistSectionExpanded] = useState(false);
   const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
   const [artistSearchError, setArtistSearchError] = useState<string | null>(null);
+  const [isArtistResultView, setIsArtistResultView] = useState(false);
+  const [artistResultName, setArtistResultName] = useState('');
+  const [artistUploadsPlaylistId, setArtistUploadsPlaylistId] = useState<string | null>(null);
+  const [artistNextPageToken, setArtistNextPageToken] = useState<string | null>(null);
+  const [isLoadingMoreArtistSongs, setIsLoadingMoreArtistSongs] = useState(false);
+  const [artistSortOrder, setArtistSortOrder] = useState<ArtistSortOrder>('popular');
+  const [isArtistSortMenuOpen, setIsArtistSortMenuOpen] = useState(false);
   const [busyInner, setBusyInner] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
@@ -346,8 +355,25 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     );
   };
 
-  const visibleSearchResults = searchResults
-    ? visibleYoutubeItems('search', searchResults)
+  const orderedSearchResults = useMemo(() => {
+    if (!searchResults || !isArtistResultView) return searchResults;
+    const videos = [...searchResults];
+    videos.sort((a, b) => {
+      if (artistSortOrder === 'popular') {
+        return (b.viewCount || 0) - (a.viewCount || 0);
+      }
+      const aDate = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+      const bDate = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+      if (!aDate && !bDate) return 0;
+      if (!aDate) return 1;
+      if (!bDate) return -1;
+      return artistSortOrder === 'newest' ? bDate - aDate : aDate - bDate;
+    });
+    return videos;
+  }, [artistSortOrder, isArtistResultView, searchResults]);
+
+  const visibleSearchResults = orderedSearchResults
+    ? visibleYoutubeItems('search', orderedSearchResults)
     : null;
   const visiblePlaylistVideos = visibleYoutubeItems('playlist', playlistVideos);
   const visibleYoutubePlaylists = visibleYoutubeItems('playlists', youtubePlaylists);
@@ -565,12 +591,18 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const handleArtistPress = async (artist: YouTubeSubscriptionItem) => {
     const artistName = artist.title;
     recordYouTubeSeed(artistName);
+    setIsArtistResultView(true);
+    setArtistResultName(artistName);
+    setArtistUploadsPlaylistId(artist.uploadsPlaylistId || null);
+    setArtistNextPageToken(null);
+    setArtistSortOrder('popular');
+    setIsArtistSortMenuOpen(false);
+    setSearchResults([]);
+    setArtistSearchError(null);
     if (Platform.OS === 'web') {
       setActiveFilter('home');
       setSelectedPlaylist(null);
       setSearchQuery(artistName);
-      setSearchResults([]);
-      setArtistSearchError(null);
     }
     setBusyInner(true);
     try {
@@ -590,26 +622,35 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         return;
       }
       let candidates: YouTubeVideoItem[] = [];
+      let results: YouTubeVideoItem[] = [];
       let searchError: unknown = null;
-      try {
-        candidates = await searchYouTubeMusic(token, artistName, 16);
-      } catch (error) {
-        searchError = error;
-      }
-      let results = await filterYouTubeMusicSongs(token, candidates);
-      // Search.list is expensive and can hit the YouTube API quota. If that
-      // happens, or has no songs at least 1:30 long, use the artist's uploads.
-      if (results.length === 0 && artist.uploadsPlaylistId) {
+      let nextPageToken: string | null = null;
+      if (artist.uploadsPlaylistId) {
         try {
-          candidates = await fetchYouTubePlaylistVideos(token, artist.uploadsPlaylistId);
-          results = await filterYouTubeMusicSongs(token, candidates);
-        } catch (uploadsError) {
-          if (!searchError) searchError = uploadsError;
+          const firstPage = await fetchYouTubeArtistMusicPage(
+            token,
+            artist.uploadsPlaylistId
+          );
+          results = firstPage.videos;
+          nextPageToken = firstPage.nextPageToken;
+        } catch (error) {
+          searchError = error;
         }
       }
-      if (results.length === 0 && searchError) throw searchError;
+      // Keep the artist name search as a fallback for channels that have no
+      // uploads playlist or no qualifying songs in their latest uploads.
+      if (results.length === 0) {
+        try {
+          candidates = await searchYouTubeMusic(token, artistName, 50);
+          results = await filterYouTubeMusicSongs(token, candidates, null);
+        } catch (error) {
+          if (!searchError) searchError = error;
+        }
+      }
+      setArtistNextPageToken(nextPageToken);
+      if (results.length === 0 && !nextPageToken && searchError) throw searchError;
       setSearchResults(results);
-      if (Platform.OS === 'web' && results.length === 0) {
+      if (Platform.OS === 'web' && results.length === 0 && !nextPageToken) {
         setArtistSearchError(`No encontramos canciones recientes de ${artistName}.`);
       }
       if (Platform.OS === 'web') {
@@ -635,6 +676,49 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     }
   };
 
+  const handleLoadMoreArtistSongs = async () => {
+    if (!artistUploadsPlaylistId || !artistNextPageToken || isLoadingMoreArtistSongs) {
+      return;
+    }
+    const token = await getValidGoogleAccessToken();
+    if (!token) {
+      if (Platform.OS === 'web') {
+        setArtistSearchError('Tu sesión de Google expiró. Vuelve a conectarla para cargar más canciones.');
+      } else {
+        Alert.alert('Inicia sesión con Google', 'Vuelve a conectar tu cuenta para cargar más canciones.');
+      }
+      return;
+    }
+    setIsLoadingMoreArtistSongs(true);
+    setArtistSearchError(null);
+    try {
+      const page = await fetchYouTubeArtistMusicPage(
+        token,
+        artistUploadsPlaylistId,
+        artistNextPageToken
+      );
+      setSearchResults((current) => {
+        const existing = new Set((current || []).map((video) => video.id));
+        return [
+          ...(current || []),
+          ...page.videos.filter((video) => !existing.has(video.id)),
+        ];
+      });
+      setArtistNextPageToken(page.nextPageToken);
+    } catch (error) {
+      if (Platform.OS === 'web') {
+        setArtistSearchError('No se pudieron cargar más canciones. Inténtalo de nuevo.');
+      } else {
+        Alert.alert(
+          'No se pudieron cargar más canciones',
+          error instanceof Error ? error.message : 'Revisa tu conexión e inténtalo de nuevo.'
+        );
+      }
+    } finally {
+      setIsLoadingMoreArtistSongs(false);
+    }
+  };
+
   const handleOpenPlaylist = async (pl: YouTubePlaylistItem) => {
     setSelectedPlaylist(pl);
     setBusyInner(true);
@@ -657,8 +741,13 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults(null);
+      setIsArtistResultView(false);
       return;
     }
+    setIsArtistResultView(false);
+    setArtistUploadsPlaylistId(null);
+    setArtistNextPageToken(null);
+    setIsArtistSortMenuOpen(false);
     if (!googleAccessToken) {
       Alert.alert(
         'Inicia sesión con Google',
@@ -1082,16 +1171,88 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         {searchResults ? (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Resultados en YouTube Music</Text>
+              <Text style={styles.sectionTitle}>
+                {isArtistResultView
+                  ? `Canciones de ${artistResultName}`
+                  : 'Resultados en YouTube Music'}
+              </Text>
               <TouchableOpacity
                 onPress={() => {
                   setSearchResults(null);
                   setArtistSearchError(null);
+                  setIsArtistResultView(false);
+                  setArtistUploadsPlaylistId(null);
+                  setArtistNextPageToken(null);
+                  setIsArtistSortMenuOpen(false);
                 }}
               >
                 <Text style={styles.linkAction}>Cerrar</Text>
               </TouchableOpacity>
             </View>
+            {isArtistResultView ? (
+              <View style={styles.artistResultsToolbar}>
+                <Text style={styles.artistResultCount}>
+                  {searchResults.length} {searchResults.length === 1 ? 'canción cargada' : 'canciones cargadas'}
+                </Text>
+                <View style={styles.artistSortWrap}>
+                  <TouchableOpacity
+                    style={styles.artistSortButton}
+                    onPress={() => setIsArtistSortMenuOpen((open) => !open)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Ordenar canciones del artista"
+                  >
+                    <Ionicons name="swap-vertical" size={15} color={COLORS.cyan} />
+                    <Text style={styles.artistSortButtonText}>
+                      {artistSortOrder === 'popular'
+                        ? 'Popularidad'
+                        : artistSortOrder === 'newest'
+                          ? 'Más recientes'
+                          : 'Más antiguas'}
+                    </Text>
+                    <Ionicons
+                      name={isArtistSortMenuOpen ? 'chevron-up' : 'chevron-down'}
+                      size={13}
+                      color={COLORS.textSecondary}
+                    />
+                  </TouchableOpacity>
+                  {isArtistSortMenuOpen ? (
+                    <View style={styles.artistSortMenu}>
+                      {([
+                        ['popular', 'Más populares', 'trending-up'],
+                        ['newest', 'Más recientes', 'time-outline'],
+                        ['oldest', 'Más antiguas', 'hourglass-outline'],
+                      ] as const).map(([value, label, icon]) => (
+                        <TouchableOpacity
+                          key={value}
+                          style={[
+                            styles.artistSortOption,
+                            artistSortOrder === value && styles.artistSortOptionActive,
+                          ]}
+                          onPress={() => {
+                            setArtistSortOrder(value);
+                            setIsArtistSortMenuOpen(false);
+                          }}
+                        >
+                          <Ionicons
+                            name={icon}
+                            size={15}
+                            color={artistSortOrder === value ? COLORS.cyan : COLORS.textSecondary}
+                          />
+                          <Text
+                            style={[
+                              styles.artistSortOptionText,
+                              artistSortOrder === value && styles.artistSortOptionTextActive,
+                            ]}
+                          >
+                            {label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
             {artistSearchError ? (
               <Text style={styles.artistSearchError}>{artistSearchError}</Text>
             ) : null}
@@ -1103,14 +1264,30 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 accentColor={accentColor}
                 onPress={() =>
                   playFromQueue(
-                    videosToMediaQueue(searchResults),
+                    videosToMediaQueue(orderedSearchResults || searchResults),
                     idx,
                     v.channelTitle
                   )
                 }
               />
             ))}
-            {renderMoreYoutubeItems('search', searchResults.length, visibleSearchResults?.length ?? 0)}
+            {renderMoreYoutubeItems('search', orderedSearchResults?.length ?? 0, visibleSearchResults?.length ?? 0)}
+            {isArtistResultView && artistNextPageToken ? (
+              <TouchableOpacity
+                style={styles.artistLoadMoreButton}
+                onPress={() => void handleLoadMoreArtistSongs()}
+                disabled={isLoadingMoreArtistSongs}
+              >
+                {isLoadingMoreArtistSongs ? (
+                  <ActivityIndicator size="small" color={COLORS.cyan} />
+                ) : (
+                  <Ionicons name="chevron-down" size={16} color={COLORS.cyan} />
+                )}
+                <Text style={styles.artistLoadMoreText}>
+                  {isLoadingMoreArtistSongs ? 'Cargando más canciones…' : 'Cargar más canciones'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : selectedPlaylist ? (
           <View style={styles.section}>
@@ -1829,6 +2006,93 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     marginBottom: 12,
+  },
+  artistResultsToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
+    zIndex: 10,
+  },
+  artistResultCount: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    flex: 1,
+  },
+  artistSortWrap: {
+    position: 'relative',
+    zIndex: 20,
+  },
+  artistSortButton: {
+    minHeight: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: `${COLORS.cyan}55`,
+    backgroundColor: 'rgba(13, 18, 28, 0.96)',
+  },
+  artistSortButtonText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  artistSortMenu: {
+    position: 'absolute',
+    top: 40,
+    right: 0,
+    minWidth: 166,
+    padding: 5,
+    borderRadius: 12,
+    backgroundColor: '#151720',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    zIndex: 30,
+    elevation: 12,
+    shadowColor: '#000000',
+    shadowOpacity: 0.32,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  artistSortOption: {
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 9,
+    borderRadius: 8,
+  },
+  artistSortOptionActive: {
+    backgroundColor: 'rgba(0, 229, 255, 0.1)',
+  },
+  artistSortOptionText: {
+    color: COLORS.textSecondary,
+    fontSize: 12.5,
+  },
+  artistSortOptionTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  artistLoadMoreButton: {
+    minHeight: 42,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    marginTop: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: `${COLORS.cyan}55`,
+    backgroundColor: 'rgba(0, 229, 255, 0.06)',
+  },
+  artistLoadMoreText: {
+    color: COLORS.cyan,
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   authButtons: {
     flexDirection: 'row',

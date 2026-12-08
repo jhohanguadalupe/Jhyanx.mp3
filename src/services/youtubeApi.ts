@@ -11,6 +11,9 @@ export interface YouTubeVideoItem {
   channelTitle: string;
   categoryId?: string;
   isMusic?: boolean;
+  publishedAt?: string;
+  viewCount?: number;
+  durationSeconds?: number;
   thumbnailUrl: string;
   url: string;
   embedUrl: string;
@@ -33,6 +36,11 @@ export interface YouTubeSubscriptionItem {
   url: string;
   isMusicChannel?: boolean;
   uploadsPlaylistId?: string;
+}
+
+export interface YouTubeArtistMusicPage {
+  videos: YouTubeVideoItem[];
+  nextPageToken: string | null;
 }
 
 const NON_MUSIC_CHANNEL_NAME_RE =
@@ -211,6 +219,40 @@ export async function fetchYouTubePlaylistVideos(
     .filter((x): x is YouTubeVideoItem => Boolean(x));
 }
 
+export async function fetchYouTubeArtistMusicPage(
+  accessToken: string,
+  uploadsPlaylistId: string,
+  pageToken?: string | null
+): Promise<YouTubeArtistMusicPage> {
+  const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+  const data = await fetchJsonWithAuth(
+    `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(uploadsPlaylistId)}${pageParam}`,
+    accessToken
+  );
+  const candidates: YouTubeVideoItem[] = (data.items || [])
+    .map((item: any): YouTubeVideoItem | null => {
+      const videoId = item.snippet?.resourceId?.videoId;
+      if (!videoId) return null;
+      return {
+        id: videoId,
+        title: item.snippet?.title || 'Video',
+        channelTitle:
+          item.snippet?.videoOwnerChannelTitle ||
+          item.snippet?.channelTitle ||
+          'YouTube',
+        isMusic: true,
+        thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
+        ...buildVideoUrls(videoId, uploadsPlaylistId),
+      };
+    })
+    .filter((video: YouTubeVideoItem | null): video is YouTubeVideoItem => Boolean(video));
+  const videos = await filterYouTubeMusicSongs(accessToken, candidates, null);
+  return {
+    videos,
+    nextPageToken: data.nextPageToken || null,
+  };
+}
+
 export async function fetchYouTubeSubscriptions(
   accessToken: string
 ): Promise<YouTubeSubscriptionItem[]> {
@@ -315,7 +357,8 @@ function shuffleArray<T>(arr: T[]): T[] {
 
 async function filterValidMusicSongs(
   accessToken: string,
-  candidates: YouTubeVideoItem[]
+  candidates: YouTubeVideoItem[],
+  maxDurationSeconds: number | null = 540
 ): Promise<Map<string, YouTubeVideoItem>> {
   const uniqueIds = Array.from(new Set(candidates.map((c) => c.id)));
   const validMap = new Map<string, YouTubeVideoItem>();
@@ -325,7 +368,7 @@ async function filterValidMusicSongs(
     if (chunk.length === 0) continue;
     try {
       const data = await fetchJsonWithAuth(
-        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(chunk.join(','))}`,
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,statistics&id=${encodeURIComponent(chunk.join(','))}`,
         accessToken
       );
       for (const item of data.items || []) {
@@ -334,9 +377,12 @@ async function filterValidMusicSongs(
         const channelTitle: string = item.snippet?.channelTitle || '';
         const seconds = parseIsoDurationSeconds(item.contentDetails?.duration);
 
-        // Must be official Music category (10), at least 1:30 and at most 9m, not spam/cover/megamix
+        // Must be official Music category (10), at least 1:30 and not spam/cover/megamix.
         if (categoryId !== '10') continue;
-        if (seconds < MIN_MUSIC_DURATION_SECONDS || seconds > 540) continue;
+        if (
+          seconds < MIN_MUSIC_DURATION_SECONDS ||
+          (maxDurationSeconds !== null && seconds > maxDurationSeconds)
+        ) continue;
         if (NON_SONG_TITLE_RE.test(title) || SPAM_COVER_CHANNEL_RE.test(channelTitle)) {
           continue;
         }
@@ -348,6 +394,9 @@ async function filterValidMusicSongs(
           channelTitle,
           categoryId,
           isMusic: true,
+          publishedAt: item.snippet?.publishedAt,
+          viewCount: Number(item.statistics?.viewCount || 0),
+          durationSeconds: seconds,
           thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
           ...urls,
         });
@@ -363,10 +412,15 @@ async function filterValidMusicSongs(
 /** Returns only verified music videos that meet the minimum duration. */
 export async function filterYouTubeMusicSongs(
   accessToken: string,
-  candidates: YouTubeVideoItem[]
+  candidates: YouTubeVideoItem[],
+  maxDurationSeconds: number | null = 540
 ): Promise<YouTubeVideoItem[]> {
   if (candidates.length === 0) return [];
-  const validMap = await filterValidMusicSongs(accessToken, candidates);
+  const validMap = await filterValidMusicSongs(
+    accessToken,
+    candidates,
+    maxDurationSeconds
+  );
   return candidates
     .map((candidate) => validMap.get(candidate.id))
     .filter((video): video is YouTubeVideoItem => Boolean(video));
