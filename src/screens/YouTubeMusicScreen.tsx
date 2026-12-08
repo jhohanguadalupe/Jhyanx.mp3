@@ -169,6 +169,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const tvVideoWidth = Math.min(windowWidth - 32, windowHeight * 0.74 * (16 / 9));
   const tvVideoHeight = tvVideoWidth * (9 / 16);
+  const webVideoWidth = Math.min(windowWidth - 56, windowHeight * 0.68 * (16 / 9));
+  const webVideoHeight = webVideoWidth * (9 / 16);
 
   const {
     accentColor,
@@ -888,6 +890,12 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   !compact && {
                     width: tvVideoWidth,
                     height: tvVideoHeight,
+                    alignSelf: 'center',
+                  },
+                Platform.OS === 'web' &&
+                  !compact && {
+                    width: webVideoWidth,
+                    height: webVideoHeight,
                     alignSelf: 'center',
                   },
               ]}
