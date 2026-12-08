@@ -33,7 +33,10 @@
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "Jhyanx Web",
+      "output": "single",
+      "themeColor": "#05050A"
     },
     "plugins": [
       [
@@ -63,9 +66,11 @@
           "savePhotosPermission": false
         }
       ],
+      "@react-native-tvos/config-tv",
       "expo-web-browser",
       "expo-font",
-      "expo-asset"
+      "expo-asset",
+      "expo-secure-store"
     ],
     "extra": {
       "eas": {

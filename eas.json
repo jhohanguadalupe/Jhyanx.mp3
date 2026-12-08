@@ -16,6 +16,12 @@
         "buildType": "apk"
       }
     },
+    "preview_tv": {
+      "extends": "preview",
+      "env": {
+        "EXPO_TV": "1"
+      }
+    },
     "production": {
       "android": {
         "buildType": "apk"

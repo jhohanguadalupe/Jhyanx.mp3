@@ -1,5 +1,5 @@
-import React from 'react';
-import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { Image, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS } from '../theme/colors';
@@ -28,14 +28,21 @@ export function TrackRow({
   onToggleFavorite,
   onMorePress,
 }: TrackRowProps) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <TouchableOpacity
       style={[
         styles.row,
+        Platform.isTV && focused && styles.rowFocused,
         { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
         isActive && [styles.activeRow, { shadowColor: accentColor }],
       ]}
       onPress={onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      accessibilityRole="button"
+      accessibilityLabel={`${track.title}, ${track.artist}`}
       activeOpacity={0.82}
     >
       {track.artworkUri ? (
@@ -123,6 +130,12 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(13, 14, 23, 0.85)',
     borderWidth: 1.15,
     borderColor: 'rgba(255,255,255,0.1)',
+  },
+  rowFocused: {
+    borderColor: COLORS.cyan,
+    borderWidth: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    transform: [{ scale: 1.015 }],
   },
   activeRow: {
     backgroundColor: COLORS.surfaceHighlight,

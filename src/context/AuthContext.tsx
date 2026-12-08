@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as AuthSession from 'expo-auth-session';
+import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 import { OAUTH_DEFAULTS } from '../config/oauthDefaults';
@@ -24,6 +25,7 @@ import {
   type YouTubeVideoItem,
 } from '../services/youtubeApi';
 import {
+  fetchPopularSpotifyTracks,
   fetchSpotifyPlaylists,
   fetchSpotifyProfile,
   fetchSpotifySavedTracks,
@@ -40,6 +42,7 @@ WebBrowser.maybeCompleteAuthSession();
 const STORAGE_KEYS = {
   AUTH_CONFIG: '@jhyanx/auth_config_v2',
   LEGACY_GOOGLE: '@pulsebeat/google_yt_auth_v1',
+  GOOGLE_REFRESH_TOKEN: '@jhyanx/google_refresh_token_v1',
   APP_PREFS_PREFIX: '@jhyanx/app_prefs_',
 };
 
@@ -102,6 +105,7 @@ interface StoredAuthConfig {
   googleWebClientId: string;
   googleAndroidClientId: string;
   googleAccessToken: string | null;
+  googleTokenExpiresAt?: number | null;
   googleProfile: GoogleUserProfile | null;
   spotifyClientId: string;
   spotifyAccessToken: string | null;
@@ -129,7 +133,12 @@ interface AuthContextValue {
     googleAndroidClientId: string;
     spotifyClientId: string;
   }) => Promise<void>;
-  completeGoogleSignIn: (accessToken: string) => Promise<void>;
+  completeGoogleSignIn: (
+    accessToken: string,
+    refreshToken?: string | null,
+    expiresIn?: number | null
+  ) => Promise<void>;
+  getValidGoogleAccessToken: () => Promise<string | null>;
   refreshYouTubePreferences: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
   setYoutubeError: (msg: string | null) => void;
@@ -141,6 +150,10 @@ interface AuthContextValue {
   spotifyPlaylists: SpotifyPlaylistSummary[];
   spotifySavedTracks: SpotifyTrackItem[];
   spotifyTopArtists: SpotifyArtistSummary[];
+  spotifyPopularTracks: SpotifyTrackItem[];
+  spotifyPopularLoading: boolean;
+  spotifyPopularError: string | null;
+  refreshSpotifyPopularTracks: () => Promise<void>;
   spotifyLoading: boolean;
   spotifyError: string | null;
   setSpotifyClientId: (clientId: string) => Promise<void>;
@@ -194,6 +207,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [spotifyPlaylists, setSpotifyPlaylists] = useState<SpotifyPlaylistSummary[]>([]);
   const [spotifySavedTracks, setSpotifySavedTracks] = useState<SpotifyTrackItem[]>([]);
   const [spotifyTopArtists, setSpotifyTopArtists] = useState<SpotifyArtistSummary[]>([]);
+  const [spotifyPopularTracks, setSpotifyPopularTracks] = useState<SpotifyTrackItem[]>([]);
+  const [spotifyPopularLoading, setSpotifyPopularLoading] = useState(false);
+  const [spotifyPopularError, setSpotifyPopularError] = useState<string | null>(null);
+  const spotifyPopularRotationRef = useRef(0);
   const [spotifyLoading, setSpotifyLoading] = useState(false);
   const [spotifyError, setSpotifyError] = useState<string | null>(null);
 
@@ -215,17 +232,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     googleWebClientId: OAUTH_DEFAULTS.googleWebClientId,
     googleAndroidClientId: OAUTH_DEFAULTS.googleAndroidClientId,
     googleAccessToken: null,
+    googleTokenExpiresAt: null,
     googleProfile: null,
     spotifyClientId: OAUTH_DEFAULTS.spotifyClientId,
     spotifyAccessToken: null,
     spotifyProfile: null,
   });
+  const googleRefreshTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     configRef.current = {
       googleWebClientId,
       googleAndroidClientId,
       googleAccessToken,
+      googleTokenExpiresAt: configRef.current.googleTokenExpiresAt,
       googleProfile,
       spotifyClientId,
       spotifyAccessToken,
@@ -271,6 +291,72 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const getFreshGoogleAccessToken = useCallback(
+    async (tokenOverride?: string | null, forceRefresh = false): Promise<string | null> => {
+      const snapshot = configRef.current;
+      const currentToken = tokenOverride || snapshot.googleAccessToken;
+      const refreshToken = googleRefreshTokenRef.current;
+      if (!refreshToken || Platform.OS === 'web') return currentToken || null;
+
+      const expiresAt = snapshot.googleTokenExpiresAt || 0;
+      if (!forceRefresh && currentToken && expiresAt - Date.now() > 60_000) {
+        return currentToken;
+      }
+
+      const clientId =
+        Platform.OS === 'android'
+          ? snapshot.googleAndroidClientId
+          : snapshot.googleWebClientId;
+      if (!clientId) return currentToken;
+
+      try {
+        const refreshed = await AuthSession.refreshAsync(
+          { clientId, refreshToken },
+          { tokenEndpoint: 'https://oauth2.googleapis.com/token' }
+        );
+        const nextRefreshToken = refreshed.refreshToken || refreshToken;
+        const nextExpiresAt = refreshed.expiresIn
+          ? Date.now() + refreshed.expiresIn * 1000
+          : null;
+        googleRefreshTokenRef.current = nextRefreshToken;
+        await SecureStore.setItemAsync(
+          STORAGE_KEYS.GOOGLE_REFRESH_TOKEN,
+          nextRefreshToken
+        ).catch(() => {});
+        setGoogleAccessToken(refreshed.accessToken);
+        await persistAuthConfig({
+          ...configRef.current,
+          googleAccessToken: refreshed.accessToken,
+          googleTokenExpiresAt: nextExpiresAt,
+        });
+        return refreshed.accessToken;
+      } catch (err) {
+        const refreshErrorCode = (err as { params?: { error?: string } })?.params?.error;
+        if (refreshErrorCode === 'invalid_grant') {
+          googleRefreshTokenRef.current = null;
+          await SecureStore.deleteItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(
+            () => {}
+          );
+          setGoogleAccessToken(null);
+          await persistAuthConfig({
+            ...configRef.current,
+            googleAccessToken: null,
+            googleTokenExpiresAt: null,
+          });
+          return null;
+        }
+        // A temporary network error must not erase credentials or sign the user out.
+        return currentToken;
+      }
+    },
+    [persistAuthConfig]
+  );
+
+  const getValidGoogleAccessToken = useCallback(
+    () => getFreshGoogleAccessToken(configRef.current.googleAccessToken),
+    [getFreshGoogleAccessToken]
+  );
+
   // Load app preferences whenever active Google user changes
   useEffect(() => {
     const profileKey = googleProfile?.id || 'guest';
@@ -286,22 +372,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [googleProfile?.id]);
 
   const loadYouTubeWithToken = useCallback(
-    async (token: string, configSnapshot?: StoredAuthConfig) => {
+    async (
+      token: string,
+      configSnapshot?: StoredAuthConfig,
+      refreshTokenWasUpdated = false
+    ) => {
       setYoutubeLoading(true);
       setYoutubeError(null);
       try {
-        const [prof, likes, pls, subs] = await Promise.all([
-          fetchGoogleUserProfile(token),
-          fetchYouTubeLikedVideos(token),
-          fetchYouTubePlaylists(token),
-          fetchYouTubeSubscriptions(token),
-        ]);
+        let activeToken = await getFreshGoogleAccessToken(token);
+        if (!activeToken) throw new Error('SESSION_EXPIRED');
+        const fetchAccount = (accessToken: string) =>
+          Promise.all([
+            fetchGoogleUserProfile(accessToken),
+            fetchYouTubeLikedVideos(accessToken),
+            fetchYouTubePlaylists(accessToken),
+            fetchYouTubeSubscriptions(accessToken),
+          ]);
+        let accountData: Awaited<ReturnType<typeof fetchAccount>>;
+        try {
+          accountData = await fetchAccount(activeToken);
+        } catch (err) {
+          if (
+            !(err instanceof Error) ||
+            err.message !== 'SESSION_EXPIRED' ||
+            !googleRefreshTokenRef.current
+          ) {
+            throw err;
+          }
+          activeToken = (await getFreshGoogleAccessToken(activeToken, true)) || activeToken;
+          accountData = await fetchAccount(activeToken);
+        }
+        const [prof, likes, pls, subs] = accountData;
+        const previousProfileId =
+          (configSnapshot || configRef.current).googleProfile?.id;
+        if (
+          previousProfileId &&
+          previousProfileId !== prof.id &&
+          !refreshTokenWasUpdated
+        ) {
+          googleRefreshTokenRef.current = null;
+          if (Platform.OS !== 'web') {
+            await SecureStore.deleteItemAsync(
+              STORAGE_KEYS.GOOGLE_REFRESH_TOKEN
+            ).catch(() => {});
+          }
+        }
+        token = activeToken;
         setGoogleProfile(prof);
         setYoutubeLikedVideos(likes);
         setYoutubePlaylists(pls);
         setYoutubeSubscriptions(subs);
 
-        const base = configSnapshot || buildCurrentConfig();
+        const base = {
+          ...(configSnapshot || buildCurrentConfig()),
+          googleTokenExpiresAt: configRef.current.googleTokenExpiresAt,
+        };
         await persistAuthConfig({
           ...base,
           googleAccessToken: token,
@@ -325,13 +451,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (msg === 'SESSION_EXPIRED') {
-          setGoogleAccessToken(null);
-          setYoutubeError('Tu sesión de Google expiró. Vuelve a iniciar sesión.');
-          const base = configSnapshot || buildCurrentConfig();
-          await persistAuthConfig({
-            ...base,
-            googleAccessToken: null,
-          });
+          if (googleRefreshTokenRef.current) {
+            setYoutubeError(
+              'No se pudo renovar la sesión de Google. Revisa tu conexión o vuelve a conectar la cuenta.'
+            );
+          } else {
+            setGoogleAccessToken(null);
+            setYoutubeError('Tu sesión de Google expiró. Vuelve a iniciar sesión.');
+            const base = configSnapshot || buildCurrentConfig();
+            await persistAuthConfig({
+              ...base,
+              googleAccessToken: null,
+            });
+          }
         } else {
           setYoutubeError(
             msg ||
@@ -342,7 +474,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setYoutubeLoading(false);
       }
     },
-    [buildCurrentConfig, persistAuthConfig]
+    [buildCurrentConfig, getFreshGoogleAccessToken, persistAuthConfig]
   );
 
   const loadSpotifyWithToken = useCallback(
@@ -360,6 +492,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setSpotifyPlaylists(pls);
         setSpotifySavedTracks(saved);
         setSpotifyTopArtists(artists);
+
+        if (saved.length === 0 && artists.length === 0 && pls.length === 0) {
+          setSpotifyPopularLoading(true);
+          setSpotifyPopularError(null);
+          try {
+            const popular = await fetchPopularSpotifyTracks(token, spotifyPopularRotationRef.current);
+            setSpotifyPopularTracks(popular);
+            spotifyPopularRotationRef.current = (spotifyPopularRotationRef.current + 1) % 3;
+          } catch {
+            setSpotifyPopularError('No se pudieron cargar los éxitos populares de Spotify.');
+          } finally {
+            setSpotifyPopularLoading(false);
+          }
+        } else {
+          setSpotifyPopularTracks([]);
+          setSpotifyPopularError(null);
+        }
 
         const base = configSnapshot || buildCurrentConfig();
         await persistAuthConfig({
@@ -394,11 +543,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let mounted = true;
     async function hydrate() {
       try {
+        if (Platform.OS !== 'web') {
+          try {
+            googleRefreshTokenRef.current = await SecureStore.getItemAsync(
+              STORAGE_KEYS.GOOGLE_REFRESH_TOKEN
+            );
+          } catch {
+            // Keep the existing access-token login working if secure storage is unavailable.
+          }
+        }
         const raw = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_CONFIG);
         if (!mounted) return;
 
         if (raw) {
           const parsed: StoredAuthConfig = JSON.parse(raw);
+          configRef.current = { ...configRef.current, ...parsed };
           setGoogleWebIdState(
             parsed.googleWebClientId || OAUTH_DEFAULTS.googleWebClientId
           );
@@ -413,8 +572,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setSpotifyAccessToken(parsed.spotifyAccessToken || null);
           setSpotifyProfile(parsed.spotifyProfile || null);
 
-          if (parsed.googleAccessToken) {
-            loadYouTubeWithToken(parsed.googleAccessToken, parsed);
+          const savedGoogleToken =
+            parsed.googleAccessToken || (await getFreshGoogleAccessToken(null));
+          if (savedGoogleToken) {
+            setGoogleAccessToken(savedGoogleToken);
+            loadYouTubeWithToken(savedGoogleToken, parsed);
           }
           if (parsed.spotifyAccessToken) {
             loadSpotifyWithToken(parsed.spotifyAccessToken, parsed);
@@ -430,11 +592,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           googleWebClientId: legacy.webClientId || '',
           googleAndroidClientId: legacy.androidClientId || '',
           googleAccessToken: legacy.accessToken || null,
+          googleTokenExpiresAt: null,
           googleProfile: legacy.profile || null,
           spotifyClientId: '',
           spotifyAccessToken: null,
           spotifyProfile: null,
         };
+        configRef.current = { ...configRef.current, ...migrated };
         setGoogleWebIdState(migrated.googleWebClientId);
         setGoogleAndroidIdState(migrated.googleAndroidClientId);
         setGoogleAccessToken(migrated.googleAccessToken);
@@ -450,7 +614,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, [loadSpotifyWithToken, loadYouTubeWithToken]);
+  }, [getFreshGoogleAccessToken, loadSpotifyWithToken, loadYouTubeWithToken]);
 
   const saveOAuthClientIds = useCallback(
     async (ids: {
@@ -492,11 +656,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const completeGoogleSignIn = useCallback(
-    async (token: string) => {
+    async (
+      token: string,
+      refreshToken?: string | null,
+      expiresIn?: number | null
+    ) => {
+      if (refreshToken && Platform.OS !== 'web') {
+        googleRefreshTokenRef.current = refreshToken;
+        try {
+          await SecureStore.setItemAsync(
+            STORAGE_KEYS.GOOGLE_REFRESH_TOKEN,
+            refreshToken
+          );
+        } catch {
+          // A successful sign-in should still work if encrypted storage is unavailable.
+        }
+      }
+      const nextConfig = buildCurrentConfig({
+        googleAccessToken: token,
+        googleTokenExpiresAt: expiresIn ? Date.now() + expiresIn * 1000 : null,
+      });
       setGoogleAccessToken(token);
-      await loadYouTubeWithToken(token);
+      await persistAuthConfig(nextConfig);
+      await loadYouTubeWithToken(token, nextConfig, Boolean(refreshToken));
     },
-    [loadYouTubeWithToken]
+    [buildCurrentConfig, loadYouTubeWithToken, persistAuthConfig]
   );
 
   const refreshYouTubePreferences = useCallback(async () => {
@@ -506,14 +690,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshYouTubeMix = useCallback(
     async (excludeIds: string[] = []): Promise<YouTubeVideoItem[]> => {
-      if (!googleAccessToken) return [];
+      const activeToken = await getFreshGoogleAccessToken(googleAccessToken);
+      if (!activeToken) return [];
       setYoutubeMixLoading(true);
       try {
         const combinedExcludes = Array.from(
           new Set([...excludeIds, ...recentMixIdsRef.current])
         ).slice(0, 120);
         const mix = await fetchPersonalizedYouTubeMix(
-          googleAccessToken,
+          activeToken,
           youtubeLikedVideos,
           youtubeSubscriptions,
           youtubePlaylists,
@@ -533,7 +718,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setYoutubeMixLoading(false);
       }
     },
-    [googleAccessToken, youtubeLikedVideos, youtubePlaylists, youtubeSubscriptions]
+    [getFreshGoogleAccessToken, googleAccessToken, youtubeLikedVideos, youtubePlaylists, youtubeSubscriptions]
   );
 
   const recordYouTubeSeed = useCallback((seed: string) => {
@@ -546,6 +731,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOutGoogle = useCallback(async () => {
+    googleRefreshTokenRef.current = null;
+    if (Platform.OS !== 'web') {
+      await SecureStore.deleteItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
+    }
     setGoogleAccessToken(null);
     setGoogleProfile(null);
     setYoutubeLikedVideos([]);
@@ -556,6 +745,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await persistAuthConfig(
       buildCurrentConfig({
         googleAccessToken: null,
+        googleTokenExpiresAt: null,
         googleProfile: null,
       })
     );
@@ -583,12 +773,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await loadSpotifyWithToken(spotifyAccessToken);
   }, [loadSpotifyWithToken, spotifyAccessToken]);
 
+  const refreshSpotifyPopularTracks = useCallback(async () => {
+    if (!spotifyAccessToken) return;
+    const nextRotation = spotifyPopularRotationRef.current;
+    spotifyPopularRotationRef.current = (nextRotation + 1) % 3;
+    setSpotifyPopularLoading(true);
+    setSpotifyPopularError(null);
+    try {
+      const popular = await fetchPopularSpotifyTracks(spotifyAccessToken, nextRotation);
+      setSpotifyPopularTracks(popular);
+      if (popular.length === 0) {
+        setSpotifyPopularError('Spotify no devolvió canciones populares esta vez. Intenta actualizar otra vez.');
+      }
+    } catch {
+      setSpotifyPopularError('No se pudieron actualizar los éxitos populares de Spotify.');
+    } finally {
+      setSpotifyPopularLoading(false);
+    }
+  }, [spotifyAccessToken]);
+
   const signOutSpotify = useCallback(async () => {
     setSpotifyAccessToken(null);
     setSpotifyProfile(null);
     setSpotifyPlaylists([]);
     setSpotifySavedTracks([]);
     setSpotifyTopArtists([]);
+    setSpotifyPopularTracks([]);
+    setSpotifyPopularError(null);
     setSpotifyError(null);
     await persistAuthConfig(
       buildCurrentConfig({
@@ -661,6 +872,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     youtubeLoading,
     youtubeMixLoading,
     youtubeError,
+    getValidGoogleAccessToken,
     setGoogleClientIds,
     saveOAuthClientIds,
     completeGoogleSignIn,
@@ -676,6 +888,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     spotifyPlaylists,
     spotifySavedTracks,
     spotifyTopArtists,
+    spotifyPopularTracks,
+    spotifyPopularLoading,
+    spotifyPopularError,
+    refreshSpotifyPopularTracks,
     spotifyLoading,
     spotifyError,
     setSpotifyClientId,

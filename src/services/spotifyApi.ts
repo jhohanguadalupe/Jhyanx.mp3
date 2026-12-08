@@ -14,6 +14,7 @@ export interface SpotifyTrackItem {
   url: string;
   embedUrl: string;
   deepLinkUrl: string;
+  popularity?: number;
 }
 
 export interface SpotifyPlaylistSummary {
@@ -141,5 +142,52 @@ export async function searchSpotifyTracks(
     url: t.external_urls?.spotify || `https://open.spotify.com/track/${t.id}`,
     embedUrl: `https://open.spotify.com/embed/track/${t.id}?utm_source=generator&theme=0`,
     deepLinkUrl: `spotify://track/${t.id}`,
+    popularity: typeof t.popularity === 'number' ? t.popularity : undefined,
   }));
+}
+
+const POPULAR_ARTIST_SEARCH_GROUPS = [
+  [
+    'artist:Bad Bunny', 'artist:Taylor Swift', 'artist:The Weeknd', 'artist:Karol G',
+    'artist:Bruno Mars', 'artist:Feid', 'artist:Billie Eilish', 'artist:Kendrick Lamar',
+  ],
+  [
+    'artist:Rauw Alejandro', 'artist:Sabrina Carpenter', 'artist:Dua Lipa', 'artist:Myke Towers',
+    'artist:Ariana Grande', 'artist:Peso Pluma', 'artist:Drake', 'artist:Shakira',
+  ],
+  [
+    'artist:ROSALÍA', 'artist:Karol G', 'artist:Olivia Rodrigo', 'artist:Travis Scott',
+    'artist:Doja Cat', 'artist:Quevedo', 'artist:Morat', 'artist:Lady Gaga',
+  ],
+];
+
+/**
+ * Spotify no longer exposes its Recommendations endpoint to many development
+ * mode apps. Build a popular fallback from catalog searches instead, and rotate
+ * the artist search group when the user asks for a fresh mix.
+ */
+export async function fetchPopularSpotifyTracks(
+  accessToken: string,
+  rotation = 0
+): Promise<SpotifyTrackItem[]> {
+  const uniqueTracks = new Map<string, SpotifyTrackItem>();
+  const firstGroup = ((rotation % POPULAR_ARTIST_SEARCH_GROUPS.length) + POPULAR_ARTIST_SEARCH_GROUPS.length) % POPULAR_ARTIST_SEARCH_GROUPS.length;
+
+  for (let attempt = 0; attempt < POPULAR_ARTIST_SEARCH_GROUPS.length && uniqueTracks.size < 40; attempt += 1) {
+    const group = POPULAR_ARTIST_SEARCH_GROUPS[(firstGroup + attempt) % POPULAR_ARTIST_SEARCH_GROUPS.length];
+    const results = await Promise.allSettled(
+      group.map((query) => searchSpotifyTracks(accessToken, query))
+    );
+
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue;
+      for (const track of result.value) {
+        if (!uniqueTracks.has(track.id)) uniqueTracks.set(track.id, track);
+      }
+    }
+  }
+
+  return [...uniqueTracks.values()]
+    .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
+    .slice(0, 40);
 }

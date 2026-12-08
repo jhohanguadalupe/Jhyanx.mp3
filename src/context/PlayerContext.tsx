@@ -21,8 +21,8 @@ import {
 } from 'expo-media-library';
 import {
   setAudioModeAsync,
-  useAudioPlayer,
-  useAudioPlayerStatus,
+  useAudioPlaylist,
+  useAudioPlaylistStatus,
 } from 'expo-audio';
 import { DeviceEventEmitter, Platform } from 'react-native';
 import { EQUALIZER_PRESETS } from '../constants/equalizer';
@@ -162,11 +162,12 @@ interface PlayerContextValue {
 const PlayerContext = createContext<PlayerContextValue | null>(null);
 
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
-  const player = useAudioPlayer(null, {
+  const player = useAudioPlaylist({
+    sources: [],
     updateInterval: 250,
-    keepAudioSessionActive: true,
+    loop: 'none',
   });
-  const status = useAudioPlayerStatus(player);
+  const status = useAudioPlaylistStatus(player);
 
   const [deviceTracks, setDeviceTracks] = useState<Track[]>([]);
   const [importedTracks, setImportedTracks] = useState<Track[]>([]);
@@ -199,7 +200,63 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const finishHandledRef = useRef(false);
   const finishedTrackKeyRef = useRef<string | null>(null);
   const attemptedMetadataIdsRef = useRef<Set<string>>(new Set());
+  const resolvedTrackUrisRef = useRef<Map<string, string>>(new Map());
+  const resolvingTrackUrisRef = useRef<Map<string, Promise<string>>>(new Map());
+  // The native player only holds a moving window of tracks. Keep the full
+  // logical queue in React so tapping a song never requires resolving every
+  // asset before playback can begin.
+  const preparedQueueTrackIdsRef = useRef<string[] | null>(null);
+  const nativeQueueBaseIndexRef = useRef(0);
+  const nativeQueueTrackCountRef = useRef(0);
+  const trackStartGenerationRef = useRef(0);
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+
+  const resolveTrackUri = useCallback(async (track: Track) => {
+    const cachedUri = resolvedTrackUrisRef.current.get(track.id);
+    if (cachedUri) return cachedUri;
+
+    const pending = resolvingTrackUrisRef.current.get(track.id);
+    if (pending) return pending;
+
+    const request = (async () => {
+      if (track.mediaAssetId) {
+        try {
+          const resolved = await new Asset(track.mediaAssetId).getUri();
+          if (resolved) {
+            resolvedTrackUrisRef.current.set(track.id, resolved);
+            return resolved;
+          }
+        } catch {
+          // Fall back to the URI already stored in the library.
+        }
+      }
+      resolvedTrackUrisRef.current.set(track.id, track.uri);
+      return track.uri;
+    })();
+    resolvingTrackUrisRef.current.set(track.id, request);
+    try {
+      return await request;
+    } finally {
+      if (resolvingTrackUrisRef.current.get(track.id) === request) {
+        resolvingTrackUrisRef.current.delete(track.id);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const subscription = player.addListener('trackChanged', ({ currentIndex }) => {
+      if (currentIndex < 0) return;
+      const logicalIndex = nativeQueueBaseIndexRef.current + currentIndex;
+      setQueueIndex((index) => (index === logicalIndex ? index : logicalIndex));
+    });
+    return () => subscription.remove();
+  }, [player]);
+
+  useEffect(() => {
+    // Repeat-all is handled against the full logical queue. The native player
+    // only holds a window, so looping its window would repeat the wrong songs.
+    player.loop = repeatMode === 'one' ? 'single' : 'none';
+  }, [player, repeatMode]);
 
   const enrichTracksMetadata = useCallback(async (tracksToCheck: Track[]) => {
     const pending = tracksToCheck.filter(
@@ -225,11 +282,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       await Promise.all(
         batch.map(async (track) => {
           try {
-            let targetUri = track.uri;
-            if (track.mediaAssetId) {
-              const resolved = await new Asset(track.mediaAssetId).getUri();
-              if (resolved) targetUri = resolved;
-            }
+            const targetUri = await resolveTrackUri(track);
             if (!targetUri) return;
             const meta = await extractAudioMetadata(targetUri, track.id);
             if (meta.artworkUri || meta.title || meta.artist || meta.album) {
@@ -261,7 +314,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setQueue((prev) => applyPatch(prev));
       }
     }
-  }, []);
+  }, [resolveTrackUri]);
 
   // Configure background audio mode once at startup
   useEffect(() => {
@@ -453,6 +506,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
       mapped.sort((a, b) => b.addedAt - a.addedAt);
       setDeviceTracks(mapped);
+      // Keep the initial library scan lightweight. Resolving hundreds of media
+      // asset URIs in the background competes with playback and can overwhelm
+      // lower-end phones; URIs are resolved on demand when a track is played.
       enrichTracksMetadata(mapped.slice(0, 120));
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -474,7 +530,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsScanning(false);
     }
-  }, []);
+  }, [enrichTracksMetadata]);
 
   // Auto-prompt for audio permission on launch in native APK builds
   useEffect(() => {
@@ -697,8 +753,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setQueue((prev) => {
       const index = prev.findIndex((queuedTrack) => queuedTrack.id === track.id);
       if (index < 0) return prev;
+      trackStartGenerationRef.current += 1;
+      const localIndex = index - nativeQueueBaseIndexRef.current;
+      if (localIndex >= 0 && localIndex < nativeQueueTrackCountRef.current) {
+        player.remove(localIndex);
+        nativeQueueTrackCountRef.current -= 1;
+        preparedQueueTrackIdsRef.current?.splice(localIndex, 1);
+      } else if (index < nativeQueueBaseIndexRef.current) {
+        nativeQueueBaseIndexRef.current -= 1;
+      }
       if (index === queueIndex) {
         player.pause();
+        if (prev.length === 1) player.clearLockScreenControls?.();
         setQueueIndex(-1);
       } else if (index < queueIndex) {
         setQueueIndex((current) => Math.max(0, current - 1));
@@ -708,26 +774,39 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, [player, queueIndex]);
 
   const startTrackInternal = useCallback(
-    async (track: Track) => {
+    async (tracks: Track[], targetIndex: number) => {
+      const track = tracks[targetIndex];
+      if (!track) return;
       finishedTrackKeyRef.current = null;
-      let playableUri = track.uri;
-
-      if (track.mediaAssetId) {
-        try {
-          const resolved = await new Asset(track.mediaAssetId).getUri();
-          if (resolved) {
-            playableUri = resolved;
-          }
-        } catch {
-          // Keep existing URI if resolver fails
-        }
-      }
+      const generation = ++trackStartGenerationRef.current;
 
       try {
         DeviceEventEmitter.emit('pause-youtube-player');
-        player.replace({ uri: playableUri, name: track.title });
+        const localIndex = targetIndex - nativeQueueBaseIndexRef.current;
+        const alreadyLoaded =
+          localIndex >= 0 &&
+          localIndex < nativeQueueTrackCountRef.current &&
+          preparedQueueTrackIdsRef.current?.[localIndex] === track.id;
+
+        if (alreadyLoaded) {
+          // Keep the existing native source and jump within the loaded window.
+        } else {
+          player.pause();
+          preparedQueueTrackIdsRef.current = null;
+          nativeQueueBaseIndexRef.current = targetIndex;
+          nativeQueueTrackCountRef.current = 0;
+          player.clear();
+          const uri = await resolveTrackUri(track);
+          if (generation !== trackStartGenerationRef.current) return;
+          player.add({ uri, name: track.title });
+          preparedQueueTrackIdsRef.current = [track.id];
+          nativeQueueTrackCountRef.current = 1;
+        }
+
+        player.loop = repeatMode === 'one' ? 'single' : 'none';
         player.volume = volume;
-        player.setPlaybackRate(playbackRate);
+        player.playbackRate = playbackRate;
+        player.skipTo(alreadyLoaded ? localIndex : 0);
 
         if (Platform.OS !== 'web' && Constants.appOwnership !== 'expo') {
           try {
@@ -740,10 +819,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
                 artworkUrl: track.artworkUri,
               },
               {
-                showSeekForward: true,
-                showSeekBackward: true,
-                seekForwardIntervalSeconds: 10,
-                seekBackwardIntervalSeconds: 10,
+                showNextTrack: true,
+                showPreviousTrack: true,
               }
             );
           } catch {
@@ -754,6 +831,37 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         player.play();
 
         setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 30));
+
+        const nativeStartIndex = nativeQueueBaseIndexRef.current;
+        const nextUnloadedIndex = nativeStartIndex + nativeQueueTrackCountRef.current;
+        const windowEnd = Math.min(tracks.length, nativeStartIndex + 60);
+        if (nextUnloadedIndex < windowEnd) {
+          // Resolve and append a bounded look-ahead after audio has started.
+          // Small batches and short yields keep weaker phones responsive.
+          void (async () => {
+            for (let start = nextUnloadedIndex; start < windowEnd; start += 4) {
+              if (generation !== trackStartGenerationRef.current) return;
+              const batch = tracks.slice(start, Math.min(start + 4, windowEnd));
+              try {
+                const sources = await Promise.all(
+                  batch.map(async (item) => ({
+                    id: item.id,
+                    uri: await resolveTrackUri(item),
+                    name: item.title,
+                  }))
+                );
+                if (generation !== trackStartGenerationRef.current) return;
+                sources.forEach(({ uri, name }) => player.add({ uri, name }));
+                preparedQueueTrackIdsRef.current?.push(...sources.map(({ id }) => id));
+                nativeQueueTrackCountRef.current += sources.length;
+              } catch {
+                // Keep current playback available if a later asset cannot resolve.
+                return;
+              }
+              await new Promise<void>((resolve) => setTimeout(resolve, 35));
+            }
+          })();
+        }
       } catch (err) {
         setScanError(
           err instanceof Error
@@ -762,7 +870,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         );
       }
     },
-    [player, playbackRate, volume]
+    [player, playbackRate, repeatMode, resolveTrackUri, volume]
   );
 
   // Keep the system media card in sync when queue navigation changes tracks.
@@ -796,7 +904,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
       setQueue(finalQueue);
       setQueueIndex(targetIdx);
-      await startTrackInternal(finalQueue[targetIdx]);
+      await startTrackInternal(finalQueue, targetIdx);
     },
     [queue, startTrackInternal]
   );
@@ -832,7 +940,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }
 
     setQueueIndex(nextIndex);
-    await startTrackInternal(queue[nextIndex]);
+    await startTrackInternal(queue, nextIndex);
   }, [player, queue, queueIndex, repeatMode, shuffle, startTrackInternal]);
 
   const playPrevious = useCallback(async () => {
@@ -847,7 +955,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       prevIndex = repeatMode === 'all' ? queue.length - 1 : 0;
     }
     setQueueIndex(prevIndex);
-    await startTrackInternal(queue[prevIndex]);
+    await startTrackInternal(queue, prevIndex);
   }, [player, queue, queueIndex, repeatMode, startTrackInternal, status.currentTime]);
 
   const seekTo = useCallback(
@@ -874,7 +982,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const setPlaybackRate = useCallback(
     (rate: number) => {
       setPlaybackRateState(rate);
-      player.setPlaybackRate(rate);
+      player.playbackRate = rate;
     },
     [player]
   );
@@ -995,6 +1103,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         playTrack(track, [track]);
         return;
       }
+      trackStartGenerationRef.current += 1;
       setQueue((prev) => [...prev, track]);
     },
     [playTrack, queue.length]
@@ -1009,6 +1118,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       setQueue((prev) => {
         const next = [...prev];
         next.splice(queueIndex + 1, 0, track);
+        trackStartGenerationRef.current += 1;
         return next;
       });
     },
@@ -1021,6 +1131,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         if (index < 0 || index >= prev.length) return prev;
         const copy = [...prev];
         copy.splice(index, 1);
+        trackStartGenerationRef.current += 1;
+        const localIndex = index - nativeQueueBaseIndexRef.current;
+        if (localIndex >= 0 && localIndex < nativeQueueTrackCountRef.current) {
+          player.remove(localIndex);
+          nativeQueueTrackCountRef.current -= 1;
+          preparedQueueTrackIdsRef.current?.splice(localIndex, 1);
+        } else if (index < nativeQueueBaseIndexRef.current) {
+          nativeQueueBaseIndexRef.current -= 1;
+        }
         if (index < queueIndex) {
           setQueueIndex((qi) => Math.max(0, qi - 1));
         } else if (index === queueIndex) {
@@ -1030,7 +1149,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           } else {
             const clampedIdx = Math.min(index, copy.length - 1);
             setQueueIndex(clampedIdx);
-            startTrackInternal(copy[clampedIdx]);
+            startTrackInternal(copy, clampedIdx);
           }
         }
         return copy;
@@ -1041,13 +1160,37 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const clearQueue = useCallback(() => {
     if (currentTrack) {
+      const resumeAfterQueueReset = status.playing;
       setQueue([currentTrack]);
       setQueueIndex(0);
+      const generation = ++trackStartGenerationRef.current;
+      resolveTrackUri(currentTrack).then((uri) => {
+        if (generation !== trackStartGenerationRef.current) return;
+        player.clear();
+        player.add({ uri, name: currentTrack.title });
+        preparedQueueTrackIdsRef.current = [currentTrack.id];
+        nativeQueueBaseIndexRef.current = 0;
+        nativeQueueTrackCountRef.current = 1;
+        player.skipTo(0);
+        player.updateLockScreenMetadata?.({
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          albumTitle: currentTrack.album,
+          artworkUrl: currentTrack.artworkUri,
+        });
+        if (resumeAfterQueueReset) player.play();
+      });
     } else {
       setQueue([]);
       setQueueIndex(-1);
+      trackStartGenerationRef.current += 1;
+      preparedQueueTrackIdsRef.current = null;
+      nativeQueueBaseIndexRef.current = 0;
+      nativeQueueTrackCountRef.current = 0;
+      player.clear();
+      player.clearLockScreenControls?.();
     }
-  }, [currentTrack]);
+  }, [currentTrack, player, resolveTrackUri, status.playing]);
 
   // Favorites
   const isFavorite = useCallback(

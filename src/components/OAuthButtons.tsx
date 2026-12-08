@@ -22,26 +22,38 @@ function GoogleAuthInner({
   label: string;
   compact?: boolean;
 }) {
-  const { completeGoogleSignIn, setYoutubeError } = useAuth();
+  const { completeGoogleSignIn, setYoutubeError, redirectUriPreview } = useAuth();
 
   const [request, response, promptAsync] = Google.useAuthRequest({
     webClientId: webClientId || undefined,
     androidClientId: androidClientId || undefined,
+    redirectUri: Platform.OS === 'web' ? redirectUriPreview : undefined,
     scopes: [
       'openid',
       'profile',
       'email',
       'https://www.googleapis.com/auth/youtube.readonly',
     ],
+    // Google rejects `access_type=offline` in its implicit token flow on web.
+    // Keep the refresh-token request for native sign-in, where the app can store it securely.
+    extraParams: Platform.OS === 'web' ? {} : { access_type: 'offline' },
   });
 
   useEffect(() => {
     if (!response) return;
     if (response.type === 'success') {
+      const authentication = response.authentication;
       const token =
-        response.authentication?.accessToken || response.params?.access_token;
+        authentication?.accessToken || response.params?.access_token;
       if (token) {
-        completeGoogleSignIn(token);
+        const expiresIn =
+          authentication?.expiresIn ||
+          (response.params?.expires_in ? Number(response.params.expires_in) : null);
+        completeGoogleSignIn(
+          token,
+          authentication?.refreshToken || response.params?.refresh_token || null,
+          expiresIn
+        );
       } else {
         setYoutubeError('Google no devolvió un token de acceso válido.');
       }

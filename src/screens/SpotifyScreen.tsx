@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  DeviceEventEmitter,
   Image,
   Linking,
   Platform,
@@ -38,6 +39,10 @@ export function SpotifyScreen() {
     spotifyPlaylists,
     spotifySavedTracks,
     spotifyTopArtists,
+    spotifyPopularTracks,
+    spotifyPopularLoading,
+    spotifyPopularError,
+    refreshSpotifyPopularTracks,
     spotifyLoading,
     spotifyError,
     openAccountModal,
@@ -54,6 +59,8 @@ export function SpotifyScreen() {
     () => onlineBookmarks.filter((b) => b.platform === 'spotify'),
     [onlineBookmarks]
   );
+  const hasSpotifyPreferences =
+    spotifyPlaylists.length > 0 || spotifySavedTracks.length > 0 || spotifyTopArtists.length > 0;
 
   const [urlInput, setUrlInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
@@ -90,6 +97,9 @@ export function SpotifyScreen() {
   }, [activeEmbed, spotifyBookmarks]);
 
   const selectMedia = (item: ActiveSpotifyEmbed) => {
+    if (Platform.OS === 'web') {
+      DeviceEventEmitter.emit('pause-youtube-player');
+    }
     pauseForExternalPlayback();
     setActiveEmbed(item);
   };
@@ -336,6 +346,56 @@ export function SpotifyScreen() {
           </View>
         ) : (
           <>
+            {spotifyAccessToken && !hasSpotifyPreferences ? (
+              <View style={styles.section}>
+                <View style={styles.sectionHeader}>
+                  <View style={styles.sectionTitleRow}>
+                    <Ionicons name="trending-up" size={18} color={COLORS.green} />
+                    <Text style={styles.sectionTitle}>Éxitos populares</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.refreshPopularBtn}
+                    onPress={refreshSpotifyPopularTracks}
+                    disabled={spotifyPopularLoading}
+                    accessibilityRole="button"
+                    accessibilityLabel="Actualizar canciones populares de Spotify"
+                  >
+                    {spotifyPopularLoading ? (
+                      <ActivityIndicator size="small" color={COLORS.green} />
+                    ) : (
+                      <>
+                        <Ionicons name="refresh" size={16} color={COLORS.green} />
+                        <Text style={styles.refreshPopularText}>Actualizar</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                </View>
+                {spotifyPopularError ? (
+                  <Text style={styles.errorText}>{spotifyPopularError}</Text>
+                ) : null}
+                {spotifyPopularTracks.map((track) => (
+                  <SpotifyTrackRow
+                    key={track.id}
+                    track={track}
+                    isActive={activeEmbed?.id === track.id}
+                    onPress={() =>
+                      selectMedia({
+                        id: track.id,
+                        title: track.title,
+                        subtitle: track.artist,
+                        embedUrl: track.embedUrl,
+                        url: track.url,
+                        deepLinkUrl: track.deepLinkUrl,
+                      })
+                    }
+                  />
+                ))}
+                {spotifyPopularLoading && spotifyPopularTracks.length === 0 ? (
+                  <Text style={styles.loadingText}>Buscando canciones populares...</Text>
+                ) : null}
+              </View>
+            ) : null}
+
             {/* User's Spotify Playlists */}
             {spotifyPlaylists.length > 0 ? (
               <View style={styles.section}>
@@ -529,10 +589,20 @@ function SpotifyTrackRow({
   isActive: boolean;
   onPress: () => void;
 }) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <TouchableOpacity
-      style={[styles.bookmarkRow, isActive && styles.bookmarkActive]}
+      style={[
+        styles.bookmarkRow,
+        isActive && styles.bookmarkActive,
+        Platform.isTV && focused && styles.spotifyTrackFocused,
+      ]}
       onPress={onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      accessibilityRole="button"
+      accessibilityLabel={`${track.title}, ${track.artist}`}
       activeOpacity={0.82}
     >
       {track.imageUrl ? (
@@ -804,6 +874,27 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     marginBottom: 10,
   },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  refreshPopularBtn: {
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: `${COLORS.green}55`,
+    borderRadius: 18,
+    paddingHorizontal: 10,
+  },
+  refreshPopularText: {
+    color: COLORS.green,
+    fontSize: 12,
+    fontWeight: '700',
+  },
   closeSearchText: {
     color: COLORS.green,
     fontWeight: '700',
@@ -909,6 +1000,12 @@ const styles = StyleSheet.create({
   bookmarkActive: {
     backgroundColor: COLORS.surfaceHighlight,
     borderColor: COLORS.green,
+  },
+  spotifyTrackFocused: {
+    borderColor: COLORS.green,
+    borderWidth: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    transform: [{ scale: 1.015 }],
   },
   rowBgPhoto: {
     position: 'absolute',

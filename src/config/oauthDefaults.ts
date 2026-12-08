@@ -5,8 +5,11 @@
  * directamente sin tener que configurar claves manualmente.
  */
 export const OAUTH_DEFAULTS = {
-  googleWebClientId: '',
+  googleWebClientId:
+    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
+    '697423680053-ko4naukplkqgfuj631l90mdd8apiue0v.apps.googleusercontent.com',
   googleAndroidClientId:
     '697423680053-dgvhdmd2q8ed0v99j9sjsdhtdmsa17jt.apps.googleusercontent.com',
-  spotifyClientId: 'b2a08eac09364af0aae89bf8859dd7d0',
+  spotifyClientId:
+    process.env.EXPO_PUBLIC_SPOTIFY_CLIENT_ID || 'b2a08eac09364af0aae89bf8859dd7d0',
 };

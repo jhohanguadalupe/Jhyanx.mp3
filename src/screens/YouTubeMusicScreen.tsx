@@ -11,6 +11,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
   DeviceEventEmitter,
 } from 'react-native';
@@ -34,6 +35,9 @@ const UntypedWebView: any = WebView;
 const APP_REFERER_ORIGIN = 'https://com.pulsebeat.personalplayer';
 
 type YtMoodFilter = 'home' | 'likes' | 'playlists' | 'channels' | 'saved';
+type TvYouTubeListKey = 'search' | 'playlist' | 'playlists' | 'channels' | 'mix' | 'likes' | 'saved';
+
+const TV_YOUTUBE_BATCH_SIZE = 12;
 
 interface ActivePlayerMedia {
   id: string;
@@ -162,6 +166,10 @@ function buildYouTubeEmbedHtml(embedUrl: string, autoPlay: boolean): string {
 }
 
 export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const tvVideoWidth = Math.min(windowWidth - 32, windowHeight * 0.74 * (16 / 9));
+  const tvVideoHeight = tvVideoWidth * (9 / 16);
+
   const {
     accentColor,
     googleAccessToken,
@@ -172,6 +180,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     youtubeLoading,
     youtubeMixLoading,
     youtubeError,
+    getValidGoogleAccessToken,
     refreshYouTubeMix,
     recordYouTubeSeed,
     openAccountModal,
@@ -198,11 +207,13 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     null
   );
   const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
+  const [isPlaylistSectionExpanded, setIsPlaylistSectionExpanded] = useState(false);
   const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
   const [busyInner, setBusyInner] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
   const [showAllLikes, setShowAllLikes] = useState(false);
+  const [tvVisibleCounts, setTvVisibleCounts] = useState<Partial<Record<TvYouTubeListKey, number>>>({});
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -274,15 +285,19 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       sendYouTubeCommand('pauseVideo');
       setIsYoutubePlaying(false);
     });
-    const appStateSubscription = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') {
-        sendYouTubeCommand('pauseVideo');
-        setIsYoutubePlaying(false);
-      }
-    });
+    // Let the browser apply its own background-media behavior on web.
+    const appStateSubscription =
+      Platform.OS === 'web'
+        ? null
+        : AppState.addEventListener('change', (state) => {
+            if (state !== 'active') {
+              sendYouTubeCommand('pauseVideo');
+              setIsYoutubePlaying(false);
+            }
+          });
     return () => {
       subscription.remove();
-      appStateSubscription.remove();
+      appStateSubscription?.remove();
     };
   }, [sendYouTubeCommand]);
 
@@ -292,6 +307,48 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     }
     return youtubeMusicLikes;
   }, [showAllLikes, youtubeLikedVideos, youtubeMusicLikes]);
+
+  const visibleYoutubeItems = <T,>(key: TvYouTubeListKey, items: T[]) =>
+    Platform.isTV ? items.slice(0, tvVisibleCounts[key] ?? TV_YOUTUBE_BATCH_SIZE) : items;
+
+  const renderMoreYoutubeItems = (
+    key: TvYouTubeListKey,
+    totalCount: number,
+    visibleCount: number
+  ) => {
+    if (!Platform.isTV || visibleCount >= totalCount) return null;
+    return (
+      <TouchableOpacity
+        style={styles.tvLoadMoreBtn}
+        onPress={() =>
+          setTvVisibleCounts((current) => ({
+            ...current,
+            [key]: Math.min(
+              totalCount,
+              (current[key] ?? TV_YOUTUBE_BATCH_SIZE) + TV_YOUTUBE_BATCH_SIZE
+            ),
+          }))
+        }
+        accessibilityRole="button"
+        accessibilityLabel={`Mostrar más elementos, ${visibleCount} de ${totalCount}`}
+      >
+        <Text style={styles.tvLoadMoreText}>
+          Mostrar más ({visibleCount}/{totalCount})
+        </Text>
+        <Ionicons name="chevron-down" size={16} color={COLORS.cyan} />
+      </TouchableOpacity>
+    );
+  };
+
+  const visibleSearchResults = searchResults
+    ? visibleYoutubeItems('search', searchResults)
+    : null;
+  const visiblePlaylistVideos = visibleYoutubeItems('playlist', playlistVideos);
+  const visibleYoutubePlaylists = visibleYoutubeItems('playlists', youtubePlaylists);
+  const visibleSubscriptions = visibleYoutubeItems('channels', youtubeSubscriptions);
+  const visibleRecommended = visibleYoutubeItems('mix', youtubeRecommended);
+  const visibleLikes = visibleYoutubeItems('likes', displayedLikes);
+  const visibleBookmarks = visibleYoutubeItems('saved', youtubeBookmarks);
 
   const playFromQueue = useCallback(
     (
@@ -493,14 +550,15 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   }, []);
 
   const handleArtistPress = async (artistName: string, fallbackUrl: string) => {
-    if (!googleAccessToken) {
-      openExternalUrl(fallbackUrl);
-      return;
-    }
     recordYouTubeSeed(artistName);
     setBusyInner(true);
     try {
-      const results = await searchYouTubeMusic(googleAccessToken, artistName, 16);
+      const token = await getValidGoogleAccessToken();
+      if (!token) {
+        openExternalUrl(fallbackUrl);
+        return;
+      }
+      const results = await searchYouTubeMusic(token, artistName, 16);
       setSearchResults(results);
     } catch {
       openExternalUrl(fallbackUrl);
@@ -510,11 +568,12 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   };
 
   const handleOpenPlaylist = async (pl: YouTubePlaylistItem) => {
-    if (!googleAccessToken) return;
     setSelectedPlaylist(pl);
     setBusyInner(true);
     try {
-      const items = await fetchYouTubePlaylistVideos(googleAccessToken, pl.id);
+      const token = await getValidGoogleAccessToken();
+      if (!token) return;
+      const items = await fetchYouTubePlaylistVideos(token, pl.id);
       setPlaylistVideos(items);
     } catch (err) {
       Alert.alert(
@@ -542,7 +601,15 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     setBusyInner(true);
     recordYouTubeSeed(q);
     try {
-      const results = await searchYouTubeMusic(googleAccessToken, q);
+      const token = await getValidGoogleAccessToken();
+      if (!token) {
+        Alert.alert(
+          'Inicia sesión con Google',
+          'Vuelve a conectar Google para buscar en YouTube Music.'
+        );
+        return;
+      }
+      const results = await searchYouTubeMusic(token, q);
       setSearchResults(results);
     } catch (err) {
       Alert.alert(
@@ -814,7 +881,17 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               </TouchableOpacity>
             </View>
 
-            <View style={styles.webviewWrap}>
+            <View
+              style={[
+                styles.webviewWrap,
+                Platform.isTV &&
+                  !compact && {
+                    width: tvVideoWidth,
+                    height: tvVideoHeight,
+                    alignSelf: 'center',
+                  },
+              ]}
+            >
               {Platform.OS === 'web' ? (
                 React.createElement('iframe', {
                   ref: webIframeRef,
@@ -924,7 +1001,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 <Text style={styles.linkAction}>Cerrar</Text>
               </TouchableOpacity>
             </View>
-            {searchResults.map((v, idx) => (
+            {visibleSearchResults?.map((v, idx) => (
               <VideoTrackRow
                 key={v.id}
                 video={v}
@@ -939,6 +1016,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 }
               />
             ))}
+            {renderMoreYoutubeItems('search', searchResults.length, visibleSearchResults?.length ?? 0)}
           </View>
         ) : selectedPlaylist ? (
           <View style={styles.section}>
@@ -950,7 +1028,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               <Text style={styles.backText}>Volver</Text>
             </TouchableOpacity>
             <Text style={styles.sectionTitle}>{selectedPlaylist.title}</Text>
-            {playlistVideos.map((v, idx) => (
+            {visiblePlaylistVideos.map((v, idx) => (
               <VideoTrackRow
                 key={v.id}
                 video={v}
@@ -965,24 +1043,47 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 }
               />
             ))}
+            {renderMoreYoutubeItems('playlist', playlistVideos.length, visiblePlaylistVideos.length)}
           </View>
         ) : (
           <>
             {(activeFilter === 'home' || activeFilter === 'playlists') &&
             youtubePlaylists.length > 0 ? (
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Tus Playlists</Text>
-                {activeFilter === 'home' ? (
+                <TouchableOpacity
+                  style={styles.sectionHeader}
+                  onPress={() => setIsPlaylistSectionExpanded((expanded) => !expanded)}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: isPlaylistSectionExpanded }}
+                  accessibilityLabel={
+                    isPlaylistSectionExpanded
+                      ? 'Ocultar sección Tus Playlists'
+                      : 'Mostrar sección Tus Playlists'
+                  }
+                >
+                  <Text style={[styles.sectionTitle, styles.playlistSectionTitle]}>
+                    Tus Playlists
+                  </Text>
+                  <Ionicons
+                    name={isPlaylistSectionExpanded ? 'chevron-up' : 'chevron-down'}
+                    size={20}
+                    color={COLORS.textMuted}
+                  />
+                </TouchableOpacity>
+                {isPlaylistSectionExpanded && activeFilter === 'home' ? (
+                  <>
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.carouselRow}
                   >
-                    {youtubePlaylists.map((pl) => (
+                    {visibleYoutubePlaylists.map((pl) => (
                       <TouchableOpacity
                         key={pl.id}
                         style={styles.playlistCard}
                         onPress={() => handleOpenPlaylist(pl)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Abrir playlist ${pl.title}`}
                       >
                         {pl.thumbnailUrl ? (
                           <Image
@@ -1003,18 +1104,24 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                       </TouchableOpacity>
                     ))}
                   </ScrollView>
-                ) : (
-                  youtubePlaylists.map((pl) => (
+                  {renderMoreYoutubeItems(
+                    'playlists',
+                    youtubePlaylists.length,
+                    visibleYoutubePlaylists.length
+                  )}
+                  </>
+                ) : null}
+                {isPlaylistSectionExpanded && activeFilter === 'playlists' ? (
+                  visibleYoutubePlaylists.map((pl) => (
                     <TouchableOpacity
                       key={pl.id}
                       style={styles.trackRow}
                       onPress={() => handleOpenPlaylist(pl)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Abrir playlist ${pl.title}`}
                     >
                       {pl.thumbnailUrl ? (
-                        <Image
-                          source={{ uri: pl.thumbnailUrl }}
-                          style={styles.rowThumb}
-                        />
+                        <Image source={{ uri: pl.thumbnailUrl }} style={styles.rowThumb} />
                       ) : (
                         <View style={[styles.rowThumb, styles.thumbFallback]}>
                           <Ionicons name="albums" size={20} color="#FFF" />
@@ -1028,14 +1135,17 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                           Playlist • {pl.itemCount} elementos
                         </Text>
                       </View>
-                      <Ionicons
-                        name="chevron-forward"
-                        size={18}
-                        color={COLORS.textMuted}
-                      />
+                      <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
                     </TouchableOpacity>
                   ))
-                )}
+                ) : null}
+                {isPlaylistSectionExpanded && activeFilter === 'playlists'
+                  ? renderMoreYoutubeItems(
+                      'playlists',
+                      youtubePlaylists.length,
+                      visibleYoutubePlaylists.length
+                    )
+                  : null}
               </View>
             ) : null}
 
@@ -1048,7 +1158,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.carouselRow}
                 >
-                  {youtubeSubscriptions.map((sub) => (
+                  {visibleSubscriptions.map((sub) => (
                     <TouchableOpacity
                       key={sub.id}
                       style={styles.channelCard}
@@ -1070,6 +1180,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     </TouchableOpacity>
                   ))}
                 </ScrollView>
+                {renderMoreYoutubeItems(
+                  'channels',
+                  youtubeSubscriptions.length,
+                  visibleSubscriptions.length
+                )}
               </View>
             ) : null}
 
@@ -1104,7 +1219,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   </TouchableOpacity>
                 </View>
 
-                {youtubeRecommended.map((v, idx) => (
+                {visibleRecommended.map((v, idx) => (
                   <VideoTrackRow
                     key={`mix-${v.id}`}
                     video={v}
@@ -1120,6 +1235,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     }
                   />
                 ))}
+                {renderMoreYoutubeItems(
+                  'mix',
+                  youtubeRecommended.length,
+                  visibleRecommended.length
+                )}
               </View>
             ) : null}
 
@@ -1152,7 +1272,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     </TouchableOpacity>
                   ) : null}
                 </View>
-                {displayedLikes.map((v, idx) => (
+                {visibleLikes.map((v, idx) => (
                   <VideoTrackRow
                     key={v.id}
                     video={v}
@@ -1167,6 +1287,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     }
                   />
                 ))}
+                {renderMoreYoutubeItems('likes', displayedLikes.length, visibleLikes.length)}
               </View>
             ) : null}
 
@@ -1198,7 +1319,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   </View>
                 </View>
 
-                {youtubeBookmarks.map((b, idx) => {
+                {visibleBookmarks.map((b, idx) => {
                   const isCurrent = activeMedia?.id === b.id;
                   return (
                     <TouchableOpacity
@@ -1244,6 +1365,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     </TouchableOpacity>
                   );
                 })}
+                {renderMoreYoutubeItems(
+                  'saved',
+                  youtubeBookmarks.length,
+                  visibleBookmarks.length
+                )}
               </View>
             ) : null}
           </>
@@ -1265,17 +1391,27 @@ function VideoTrackRow({
   accentColor?: string;
   onPress: () => void;
 }) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <TouchableOpacity
       style={[
         styles.trackRow,
+        Platform.isTV && focused && styles.trackRowFocused,
         { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
-        isActive && [styles.trackRowActive, { shadowColor: accentColor }],
+        isActive &&
+          (Platform.isTV
+            ? styles.trackRowActiveTv
+            : [styles.trackRowActive, { shadowColor: accentColor }]),
       ]}
       onPress={onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      accessibilityRole="button"
+      accessibilityLabel={`${video.title}, ${video.channelTitle}`}
       activeOpacity={0.82}
     >
-      {video.thumbnailUrl ? (
+      {video.thumbnailUrl && !Platform.isTV ? (
         <>
           <Image
             source={{ uri: video.thumbnailUrl }}
@@ -1630,6 +1766,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     marginBottom: 10,
   },
+  playlistSectionTitle: {
+    flex: 1,
+    marginBottom: 0,
+  },
   sectionSubtitle: {
     color: COLORS.textMuted,
     fontSize: 12,
@@ -1730,6 +1870,32 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(13, 14, 23, 0.85)',
     borderWidth: 1.15,
     borderColor: 'rgba(255,255,255,0.1)',
+  },
+  trackRowFocused: {
+    borderColor: COLORS.red,
+    borderWidth: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    transform: [{ scale: 1.015 }],
+  },
+  trackRowActiveTv: {
+    backgroundColor: COLORS.surfaceHighlight,
+  },
+  tvLoadMoreBtn: {
+    minHeight: 52,
+    marginTop: 8,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: `${COLORS.cyan}55`,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  tvLoadMoreText: {
+    color: COLORS.cyan,
+    fontSize: 14,
+    fontWeight: '700',
   },
   trackRowActive: {
     backgroundColor: COLORS.surfaceHighlight,

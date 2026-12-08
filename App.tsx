@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AccountModal } from './src/components/AccountModal';
+import { WebAccountModal } from './src/components/WebAccountModal';
 import { AppBackdrop } from './src/components/AppBackdrop';
 import { MiniPlayer } from './src/components/MiniPlayer';
 import { NowPlayingModal } from './src/components/NowPlayingModal';
@@ -20,7 +21,8 @@ function MainShell() {
   const { accentColor, appPrefs } = useAuth();
   const { setPlaybackRate } = usePlayer();
 
-  const [activeTab, setActiveTab] = useState<MainTab>('library');
+  const isWeb = Platform.OS === 'web';
+  const [activeTab, setActiveTab] = useState<MainTab>(isWeb ? 'youtube' : 'library');
   const [playlistsSectionKey, setPlaylistsSectionKey] = useState<'playlists' | 'queue'>('playlists');
   const [playlistsRenderKey, setPlaylistsRenderKey] = useState(0);
   const [showFullPlayer, setShowFullPlayer] = useState(false);
@@ -62,29 +64,33 @@ function MainShell() {
         </View>
       </View>
 
-      <MiniPlayer onOpenFullPlayer={() => setShowFullPlayer(true)} />
+      {!isWeb ? <MiniPlayer onOpenFullPlayer={() => setShowFullPlayer(true)} /> : null}
 
       {/* Bottom Tab Bar */}
       <View style={[styles.tabBar, { borderTopColor: `${accentColor}38` }]}>
-        <TabButton
-          activeIcon="musical-notes"
-          inactiveIcon="musical-notes-outline"
-          label="Biblioteca"
-          active={activeTab === 'library'}
-          activeColor={accentColor}
-          onPress={() => setActiveTab('library')}
-        />
-        <TabButton
-          activeIcon="albums"
-          inactiveIcon="albums-outline"
-          label="Listas"
-          active={activeTab === 'playlists'}
-          activeColor={accentColor}
-          onPress={() => {
-            setPlaylistsSectionKey('playlists');
-            setActiveTab('playlists');
-          }}
-        />
+        {!isWeb ? (
+          <>
+            <TabButton
+              activeIcon="musical-notes"
+              inactiveIcon="musical-notes-outline"
+              label="Biblioteca"
+              active={activeTab === 'library'}
+              activeColor={accentColor}
+              onPress={() => setActiveTab('library')}
+            />
+            <TabButton
+              activeIcon="albums"
+              inactiveIcon="albums-outline"
+              label="Listas"
+              active={activeTab === 'playlists'}
+              activeColor={accentColor}
+              onPress={() => {
+                setPlaylistsSectionKey('playlists');
+                setActiveTab('playlists');
+              }}
+            />
+          </>
+        ) : null}
         <TabButton
           activeIcon="logo-youtube"
           inactiveIcon="logo-youtube"
@@ -103,13 +109,15 @@ function MainShell() {
         />
       </View>
 
-      <NowPlayingModal
-        visible={showFullPlayer}
-        onClose={() => setShowFullPlayer(false)}
-        onOpenQueue={openQueueFromPlayer}
-      />
+      {!isWeb ? (
+        <NowPlayingModal
+          visible={showFullPlayer}
+          onClose={() => setShowFullPlayer(false)}
+          onOpenQueue={openQueueFromPlayer}
+        />
+      ) : null}
 
-      <AccountModal />
+      {isWeb ? <WebAccountModal /> : <AccountModal />}
     </SafeAreaView>
   );
 }
@@ -129,8 +137,19 @@ function TabButton({
   activeColor?: string;
   onPress: () => void;
 }) {
+  const [focused, setFocused] = useState(false);
+
   return (
-    <TouchableOpacity style={styles.tabBtn} onPress={onPress} activeOpacity={0.78}>
+    <TouchableOpacity
+      style={[styles.tabBtn, Platform.isTV && focused && styles.tabBtnFocused]}
+      onPress={onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      hasTVPreferredFocus={active}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
+      activeOpacity={0.78}
+    >
       <View
         style={[
           styles.tabIconPill,
@@ -200,6 +219,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    borderRadius: 18,
+    paddingVertical: 2,
+  },
+  tabBtnFocused: {
+    borderColor: COLORS.cyan,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    transform: [{ scale: 1.08 }],
   },
   tabIconPill: {
     paddingHorizontal: 16,

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Image,
+  Linking,
   Modal,
   Platform,
   ScrollView,
@@ -74,6 +75,7 @@ export function AccountModal() {
   const [draftName, setDraftName] = useState(appPrefs.customDisplayName);
   const [showDeveloperKeys, setShowDeveloperKeys] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+  const [showWebsiteToast, setShowWebsiteToast] = useState(false);
 
   useEffect(() => {
     if (isAccountModalOpen) {
@@ -91,6 +93,17 @@ export function AccountModal() {
     spotifyClientId,
   ]);
 
+  useEffect(() => {
+    if (!isAccountModalOpen) {
+      setShowWebsiteToast(false);
+      return;
+    }
+
+    setShowWebsiteToast(true);
+    const timer = setTimeout(() => setShowWebsiteToast(false), 6500);
+    return () => clearTimeout(timer);
+  }, [isAccountModalOpen]);
+
   const openDeveloperKeys = () => {
     setShowDeveloperKeys(true);
     setTimeout(() => {
@@ -101,6 +114,10 @@ export function AccountModal() {
   const handleSaveName = async () => {
     await updateAppPrefs({ customDisplayName: draftName.trim() });
     setInlineNotice('Tu nombre personalizado fue actualizado.');
+  };
+
+  const openPersonalPage = () => {
+    Linking.openURL('https://jhohanguadalupe.pages.dev/').catch(() => {});
   };
 
   const handleSaveKeys = async () => {
@@ -207,6 +224,18 @@ export function AccountModal() {
               <Text style={styles.noticeText}>{inlineNotice}</Text>
             </View>
           ) : null}
+          {showWebsiteToast ? (
+            <TouchableOpacity
+              style={[styles.websiteToast, { borderColor: `${accentColor}66` }]}
+              onPress={openPersonalPage}
+              accessibilityRole="link"
+              accessibilityLabel="Abrir mi página personal"
+            >
+              <Ionicons name="globe-outline" size={15} color={accentColor} />
+              <Text style={styles.websiteToastText}>Mi página personal</Text>
+              <Ionicons name="open-outline" size={14} color={accentColor} />
+            </TouchableOpacity>
+          ) : null}
 
           <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false}>
             {/* Profile Hero */}
@@ -229,6 +258,18 @@ export function AccountModal() {
                 </Text>
               </View>
             </View>
+
+            <TouchableOpacity
+              style={styles.websiteRow}
+              onPress={openPersonalPage}
+              accessibilityRole="link"
+              accessibilityLabel="Abrir mi página personal, jhohanguadalupe.pages.dev"
+              activeOpacity={0.78}
+            >
+              <Ionicons name="globe-outline" size={17} color={COLORS.textMuted} />
+              <Text style={styles.websiteRowText}>jhohanguadalupe.pages.dev</Text>
+              <Ionicons name="open-outline" size={15} color={COLORS.textMuted} />
+            </TouchableOpacity>
 
             {/* Google Account Section */}
             <View style={styles.sectionCard}>
@@ -554,6 +595,40 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12.5,
     marginTop: 2,
+  },
+  websiteToast: {
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginBottom: 9,
+    backgroundColor: 'rgba(18, 20, 30, 0.98)',
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  websiteToastText: {
+    color: COLORS.textSecondary,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  websiteRow: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    marginTop: -4,
+    marginBottom: 12,
+    backgroundColor: 'rgba(255,255,255,0.035)',
+    borderRadius: 12,
+  },
+  websiteRowText: {
+    flex: 1,
+    color: COLORS.textMuted,
+    fontSize: 11.5,
   },
   sectionCard: {
     backgroundColor: COLORS.bgElevated,

@@ -30,3 +30,7 @@ App móvil construida con **Expo (SDK 58) + React Native + TypeScript** con est�
    npx.cmd eas-cli build -p android --profile preview
    ```
 3. Al finalizar, Expo te dará un enlace/QR para descargar e instalar el `.apk` directamente en tu celular. En el APK compilado también quedan activos los controles nativos de notificación y pantalla de bloqueo en segundo plano.
+
+## Versión web independiente para Cloudflare Pages
+
+La web tiene una interfaz aparte centrada en YouTube y Spotify. No muestra la biblioteca ni las listas locales del celular. Consulta [README_CLOUDFLARE.md](./README_CLOUDFLARE.md) para publicarla en un proyecto de Cloudflare Pages con su propio enlace.
