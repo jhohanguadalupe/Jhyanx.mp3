@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 const distDir = path.resolve(__dirname, '..', 'dist');
 const sourceFontDir = path.join(
@@ -40,7 +41,24 @@ for (const bundle of bundles) {
   const updated = source.replaceAll(sourceUrlPrefix, '/fonts/');
   if (updated !== source) {
     rewrittenReferences += (source.match(/\/assets\/node_modules\/@expo\/vector-icons\/build\/vendor\/react-native-vector-icons\/Fonts\//g) || []).length;
-    fs.writeFileSync(bundlePath, updated);
+    const fingerprint = createHash('md5').update(updated).digest('hex');
+    const fingerprintedBundle = `index-${fingerprint}.js`;
+    const fingerprintedBundlePath = path.join(webBundleDir, fingerprintedBundle);
+    fs.writeFileSync(fingerprintedBundlePath, updated);
+    if (fingerprintedBundle !== bundle) {
+      fs.unlinkSync(bundlePath);
+    }
+
+    const htmlPath = path.join(distDir, 'index.html');
+    const html = fs.readFileSync(htmlPath, 'utf8');
+    const previousBundleUrl = `/_expo/static/js/web/${bundle}`;
+    if (!html.includes(previousBundleUrl)) {
+      throw new Error(`No se encontró ${bundle} en dist/index.html.`);
+    }
+    fs.writeFileSync(
+      htmlPath,
+      html.replaceAll(previousBundleUrl, `/_expo/static/js/web/${fingerprintedBundle}`)
+    );
   }
 }
 
