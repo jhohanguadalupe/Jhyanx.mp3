@@ -256,9 +256,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
   const hasDesktopQueue = isDesktopWeb && (
-    artistMixVideos.length > 0 ||
-    (isArtistResultView && searchResults !== null) ||
-    ((activeFilter === 'home' || activeFilter === 'likes') &&
+    (mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0) ||
+    (mobileWebMusicMode === 'individual' && isArtistResultView && searchResults !== null) ||
+    (mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') &&
       Boolean(googleAccessToken) &&
       (youtubeRecommended.length > 0 || youtubeMixLoading))
   );
@@ -964,7 +964,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const handleArtistPress = async (artist: YouTubeSubscriptionItem) => {
     const artistName = artist.title;
-    if (isPhoneExperience) setMobileWebMusicMode('individual');
+    if (isPhoneExperience || isDesktopWeb) setMobileWebMusicMode('individual');
     recordYouTubeSeed(artistName);
     setIsArtistResultView(true);
     setArtistResultName(artistName);
@@ -1206,6 +1206,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         playlistSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       }));
+    } else if (isDesktopWeb) {
+      requestAnimationFrame(() => playlistSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }));
     } else if (isAppPhone) {
       requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
     }
@@ -1328,7 +1330,63 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         showsVerticalScrollIndicator={false}
       >
         {!compact ? youtubePlaylistSection : null}
-        {!compact ? youtubeArtistSection : null}
+        {!compact && !isDesktopWeb ? youtubeArtistSection : null}
+        {isDesktopWeb && !compact ? (
+          <View style={styles.desktopModeSelector}>
+            <View style={styles.desktopModeTabs}>
+              {([
+                ['tastes', 'Tus gustos'],
+                ['artistMix', 'Mezcla de artistas'],
+                ['individual', 'Artista individual'],
+              ] as const).map(([mode, label]) => (
+                <TouchableOpacity
+                  key={`desktop-${mode}`}
+                  style={[styles.desktopModeTab, mobileWebMusicMode === mode && styles.desktopModeTabActive]}
+                  onPress={() => {
+                    setMobileWebMusicMode(mode);
+                    setActiveFilter('home');
+                    if (mode === 'artistMix') {
+                      if (selectedArtistIds.length === 0) {
+                        openArtistPicker();
+                      } else if (
+                        artistSelectionLoaded && artistMixVideos.length === 0 &&
+                        !artistMixLoading && youtubeSubscriptions.length > 0
+                      ) {
+                        void handleBuildArtistMix();
+                      }
+                    }
+                  }}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: mobileWebMusicMode === mode }}
+                >
+                  <Text style={[styles.desktopModeTabText, mobileWebMusicMode === mode && styles.desktopModeTabTextActive]}>
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {mobileWebMusicMode === 'artistMix' && artistMixVideos.length === 0 ? (
+              <View style={styles.desktopModePrompt}>
+                {artistMixError ? <Text style={styles.artistMixError}>{artistMixError}</Text> : null}
+                <Text style={[styles.mobileWebEmptyText, { textAlign: 'left', marginTop: 0 }]}>
+                  {selectedArtistIds.length === 0
+                    ? 'Elige los canales que quieres incluir en la mezcla.'
+                    : `${selectedArtistIds.length} canales guardados para tu mezcla.`}
+                </Text>
+                <TouchableOpacity
+                  style={styles.artistMixBuildButton}
+                  onPress={selectedArtistIds.length === 0 ? openArtistPicker : () => void handleBuildArtistMix()}
+                  disabled={artistMixLoading || (selectedArtistIds.length > 0 && youtubeSubscriptions.length === 0)}
+                >
+                  {artistMixLoading ? <ActivityIndicator size="small" color="#061015" /> : <Ionicons name={selectedArtistIds.length === 0 ? 'checkbox-outline' : 'play'} size={15} color="#061015" />}
+                  <Text style={styles.artistMixBuildButtonText}>
+                    {artistMixLoading ? 'Cargando canciones…' : selectedArtistIds.length === 0 ? 'Elegir artistas' : 'Crear mezcla'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
         {activeMedia ? (
           <View style={hasDesktopQueue && !compact ? styles.desktopPlaybackRow : undefined}>
           <View
@@ -1520,14 +1578,14 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             ) : null}
           </View>
           {isDesktopWeb && !compact && (
-            artistMixVideos.length > 0 ||
-            (isArtistResultView && searchResults !== null) ||
-            ((activeFilter === 'home' || activeFilter === 'likes') &&
+            (mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0) ||
+            (mobileWebMusicMode === 'individual' && isArtistResultView && searchResults !== null) ||
+            (mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') &&
               googleAccessToken &&
               (youtubeRecommended.length > 0 || youtubeMixLoading))
           ) ? (
             <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 82, width: Math.min(windowWidth * 0.3, 420) }]}>
-              {artistMixVideos.length > 0 ? (
+              {mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0 ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
@@ -1562,7 +1620,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     ))}
                   </ScrollView>
                 </>
-              ) : isArtistResultView && searchResults ? (
+              ) : mobileWebMusicMode === 'individual' && isArtistResultView && searchResults ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
@@ -1630,7 +1688,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     ) : null}
                   </ScrollView>
                 </>
-              ) : (activeFilter === 'home' || activeFilter === 'likes') && googleAccessToken ? (
+              ) : mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') && googleAccessToken ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
@@ -1672,6 +1730,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           ) : null}
           </View>
         ) : null}
+
+        {isDesktopWeb && !compact ? youtubeArtistSection : null}
 
         {isPhoneExperience && !compact && activeMedia ? (
           <View ref={mobileWebModesRef} style={styles.mobileWebModes}>
@@ -3142,6 +3202,54 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginBottom: 9,
+  },
+  desktopModeSelector: {
+    width: '100%',
+    maxWidth: 1500,
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  desktopModeTabs: {
+    flexDirection: 'row',
+    alignSelf: 'flex-start',
+    gap: 8,
+    padding: 5,
+    borderRadius: 16,
+    backgroundColor: 'rgba(12, 13, 21, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.09)',
+  },
+  desktopModeTab: {
+    minWidth: 132,
+    paddingHorizontal: 15,
+    paddingVertical: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+  },
+  desktopModeTabActive: {
+    backgroundColor: 'rgba(255, 59, 92, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 59, 92, 0.42)',
+  },
+  desktopModeTabText: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  desktopModeTabTextActive: {
+    color: '#FFFFFF',
+  },
+  desktopModePrompt: {
+    maxWidth: 430,
+    alignItems: 'stretch',
+    gap: 10,
+    marginTop: 8,
+    padding: 9,
+    borderRadius: 12,
+    backgroundColor: 'rgba(13, 14, 23, 0.76)',
+    borderWidth: 1,
+    borderColor: 'rgba(55, 221, 231, 0.2)',
   },
   mobileWebModes: {
     marginTop: 10,
