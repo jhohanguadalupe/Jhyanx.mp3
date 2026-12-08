@@ -230,6 +230,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [playNonce, setPlayNonce] = useState(0);
   const [autoPlayNext, setAutoPlayNext] = useState(true);
   const [isYoutubePlaying, setIsYoutubePlaying] = useState(false);
+  const [isWebYouTubeSessionActive, setIsWebYouTubeSessionActive] = useState(false);
   const [hasStartedPlayback, setHasStartedPlayback] = useState(false);
 
   const webIframeRef = useRef<any>(null);
@@ -286,6 +287,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     const subscription = DeviceEventEmitter.addListener('pause-youtube-player', () => {
       sendYouTubeCommand('pauseVideo');
       setIsYoutubePlaying(false);
+      if (Platform.OS === 'web') setIsWebYouTubeSessionActive(false);
     });
     // Let the browser apply its own background-media behavior on web.
     const appStateSubscription =
@@ -443,7 +445,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     }
 
     const mediaSession = navigator.mediaSession;
-    if (!activeMedia) {
+    if (!activeMedia || !isWebYouTubeSessionActive) {
       mediaSession.metadata = null;
       mediaSession.playbackState = 'none';
       return;
@@ -457,7 +459,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       });
     }
     mediaSession.playbackState = isYoutubePlaying ? 'playing' : 'paused';
-  }, [activeMedia, isYoutubePlaying]);
+  }, [activeMedia, isWebYouTubeSessionActive, isYoutubePlaying]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
@@ -472,6 +474,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         setIsYoutubePlaying(false);
       }],
       ['play', () => {
+        setIsWebYouTubeSessionActive(true);
         sendYouTubeCommand('playVideo');
         setIsYoutubePlaying(true);
       }],
@@ -595,6 +598,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               : null;
         if (playerState === 1) {
           setIsYoutubePlaying(true);
+          setIsWebYouTubeSessionActive(true);
           setHasStartedPlayback(true);
         }
         if (playerState === 2 || playerState === 0) setIsYoutubePlaying(false);
@@ -933,6 +937,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   style={styles.compactControlBtn}
                   onPress={() => {
                     const command = isYoutubePlaying ? 'pauseVideo' : 'playVideo';
+                    if (Platform.OS === 'web' && command === 'playVideo') {
+                      setIsWebYouTubeSessionActive(true);
+                    }
                     sendYouTubeCommand(command);
                     setIsYoutubePlaying(!isYoutubePlaying);
                   }}
