@@ -256,7 +256,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
   const hasDesktopQueue = isDesktopWeb && (
-    (mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0) ||
+    mobileWebMusicMode === 'artistMix' ||
     (mobileWebMusicMode === 'individual' &&
       (youtubeSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
     (mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') &&
@@ -525,7 +525,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
         </>
       ) : null}
-      {isPlaylistSectionExpanded && activeFilter === 'home' && youtubeSubscriptions.length > 0 ? (
+      {isPlaylistSectionExpanded && activeFilter === 'home' && youtubeSubscriptions.length > 0 && !isDesktopWeb ? (
         <View style={styles.artistMixCard}>
           <TouchableOpacity
             style={styles.artistMixToggle}
@@ -1348,12 +1348,15 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     setActiveFilter('home');
                     if (mode === 'artistMix') {
                       if (selectedArtistIds.length === 0) {
-                        openArtistPicker();
+                        setIsArtistMixPickerOpen(true);
                       } else if (
                         artistSelectionLoaded && artistMixVideos.length === 0 &&
                         !artistMixLoading && youtubeSubscriptions.length > 0
                       ) {
+                        setIsArtistMixPickerOpen(false);
                         void handleBuildArtistMix();
+                      } else if (artistMixVideos.length > 0) {
+                        setIsArtistMixPickerOpen(false);
                       }
                     }
                   }}
@@ -1366,26 +1369,6 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 </TouchableOpacity>
               ))}
             </View>
-            {mobileWebMusicMode === 'artistMix' && artistMixVideos.length === 0 ? (
-              <View style={styles.desktopModePrompt}>
-                {artistMixError ? <Text style={styles.artistMixError}>{artistMixError}</Text> : null}
-                <Text style={[styles.mobileWebEmptyText, { textAlign: 'left', marginTop: 0 }]}>
-                  {selectedArtistIds.length === 0
-                    ? 'Elige los canales que quieres incluir en la mezcla.'
-                    : `${selectedArtistIds.length} canales guardados para tu mezcla.`}
-                </Text>
-                <TouchableOpacity
-                  style={styles.artistMixBuildButton}
-                  onPress={selectedArtistIds.length === 0 ? openArtistPicker : () => void handleBuildArtistMix()}
-                  disabled={artistMixLoading || (selectedArtistIds.length > 0 && youtubeSubscriptions.length === 0)}
-                >
-                  {artistMixLoading ? <ActivityIndicator size="small" color="#061015" /> : <Ionicons name={selectedArtistIds.length === 0 ? 'checkbox-outline' : 'play'} size={15} color="#061015" />}
-                  <Text style={styles.artistMixBuildButtonText}>
-                    {artistMixLoading ? 'Cargando canciones…' : selectedArtistIds.length === 0 ? 'Elegir artistas' : 'Crear mezcla'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
           </View>
         ) : null}
         {activeMedia ? (
@@ -1579,7 +1562,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             ) : null}
           </View>
           {isDesktopWeb && !compact && (
-            (mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0) ||
+            mobileWebMusicMode === 'artistMix' ||
             (mobileWebMusicMode === 'individual' &&
               (youtubeSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
             (mobileWebMusicMode === 'tastes' && (activeFilter === 'home' || activeFilter === 'likes') &&
@@ -1587,7 +1570,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               (youtubeRecommended.length > 0 || youtubeMixLoading))
           ) ? (
             <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 82, width: Math.min(windowWidth * 0.3, 420) }]}>
-              {mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0 ? (
+              {mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0 && !isArtistMixPickerOpen ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
@@ -1596,15 +1579,24 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                         {artistMixVideos.length} canciones • {artistMixChannelNames}
                       </Text>
                     </View>
-                    <TouchableOpacity
-                      style={styles.artistMixRemixButton}
-                      onPress={() => void handleRemixArtistMix()}
-                      accessibilityRole="button"
-                      accessibilityLabel="Remezclar la cola de artistas"
-                    >
-                      <Ionicons name="shuffle" size={14} color="#061015" />
-                      <Text style={styles.artistMixRemixText}>Remezclar</Text>
-                    </TouchableOpacity>
+                    <View style={styles.artistMixDesktopActions}>
+                      <TouchableOpacity
+                        style={styles.artistMixChangeButton}
+                        onPress={() => { setIsArtistMixPickerOpen(true); setArtistMixError(null); }}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.artistMixChangeText}>Cambiar</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.artistMixRemixButton}
+                        onPress={() => void handleRemixArtistMix()}
+                        accessibilityRole="button"
+                        accessibilityLabel="Remezclar la cola de artistas"
+                      >
+                        <Ionicons name="shuffle" size={14} color="#061015" />
+                        <Text style={styles.artistMixRemixText}>Remezclar</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                   <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
                     {artistMixVideos.map((video, index) => (
@@ -1621,6 +1613,86 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                       />
                     ))}
                   </ScrollView>
+                </>
+              ) : mobileWebMusicMode === 'artistMix' ? (
+                <>
+                  <View style={styles.desktopQueueHeader}>
+                    <View style={styles.desktopQueueHeading}>
+                      <Text style={styles.desktopQueueTitle}>Elige artistas</Text>
+                      <Text style={styles.desktopQueueSubtitle}>
+                        {selectedArtistIds.length}/12 seleccionados
+                      </Text>
+                    </View>
+                    {artistMixVideos.length > 0 ? (
+                      <TouchableOpacity
+                        onPress={() => setIsArtistMixPickerOpen(false)}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.linkAction}>Volver a la mezcla</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  <Text style={styles.artistMixHint}>
+                    {artistSelectionLoaded
+                      ? 'Selecciona hasta 12 canales para combinar sus canciones.'
+                      : 'Cargando tu selección guardada…'}
+                  </Text>
+                  <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
+                    {youtubeLoading && youtubeSubscriptions.length === 0 ? (
+                      <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Cargando canales…</Text></View>
+                    ) : youtubeSubscriptions.length > 0 ? youtubeSubscriptions.map((channel) => {
+                      const selected = selectedArtistIds.includes(channel.id);
+                      const atLimit = selectedArtistIds.length >= 12;
+                      return (
+                        <TouchableOpacity
+                          key={`desktop-artist-mix-${channel.id}`}
+                          style={[styles.trackRow, selected && styles.artistMixChannelRowSelected]}
+                          onPress={() => {
+                            if (!artistSelectionLoaded) return;
+                            if (selected) {
+                              updateSelectedArtistIds((current) => current.filter((id) => id !== channel.id));
+                              setArtistMixError(null);
+                            } else if (!atLimit) {
+                              updateSelectedArtistIds((current) => current.includes(channel.id) || current.length >= 12
+                                ? current
+                                : [...current, channel.id]);
+                              setArtistMixError(null);
+                            } else {
+                              setArtistMixError('Puedes elegir hasta 12 canales por mezcla.');
+                            }
+                          }}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: selected, disabled: !artistSelectionLoaded }}
+                          disabled={!artistSelectionLoaded}
+                        >
+                          {channel.thumbnailUrl ? (
+                            <Image source={{ uri: channel.thumbnailUrl }} style={styles.rowThumb} />
+                          ) : (
+                            <View style={[styles.rowThumb, styles.thumbFallback]}><Ionicons name="person" size={20} color="#FFF" /></View>
+                          )}
+                          <View style={styles.rowMeta}>
+                            <Text style={styles.rowTitle} numberOfLines={1}>{channel.title}</Text>
+                            <Text style={styles.rowSub} numberOfLines={1}>{channel.isMusicChannel ? 'Artista seguido' : 'Canal seguido'}</Text>
+                          </View>
+                          <Ionicons name={selected ? 'checkbox' : 'square-outline'} size={19} color={selected ? COLORS.cyan : COLORS.textMuted} />
+                        </TouchableOpacity>
+                      );
+                    }) : (
+                      <Text style={styles.mobileWebEmptyText}>No hay canales seguidos disponibles en esta cuenta.</Text>
+                    )}
+                  </ScrollView>
+                  {artistMixError ? <Text style={styles.artistMixError}>{artistMixError}</Text> : null}
+                  <TouchableOpacity
+                    style={[styles.artistMixBuildButton, (!artistSelectionLoaded || selectedArtistIds.length === 0 || artistMixLoading) && styles.artistMixBuildButtonDisabled]}
+                    onPress={() => void handleBuildArtistMix()}
+                    disabled={!artistSelectionLoaded || selectedArtistIds.length === 0 || artistMixLoading}
+                    accessibilityRole="button"
+                  >
+                    {artistMixLoading ? <ActivityIndicator size="small" color="#061015" /> : <Ionicons name="play" size={15} color="#061015" />}
+                    <Text style={styles.artistMixBuildButtonText}>
+                      {artistMixLoading ? 'Buscando canciones…' : `Crear mezcla (${selectedArtistIds.length})`}
+                    </Text>
+                  </TouchableOpacity>
                 </>
               ) : mobileWebMusicMode === 'individual' && isArtistResultView && searchResults ? (
                 <>
@@ -3240,6 +3312,24 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 15,
     backgroundColor: '#FFFFFF',
+  },
+  artistMixDesktopActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  artistMixChangeButton: {
+    minHeight: 30,
+    paddingHorizontal: 9,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  artistMixChangeText: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '700',
   },
   artistMixRemixText: {
     color: '#061015',
