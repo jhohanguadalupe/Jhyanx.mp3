@@ -10,6 +10,4 @@ export const OAUTH_DEFAULTS = {
     '697423680053-o5hdgsb472b2rihsnms5jsp99tl65vqi.apps.googleusercontent.com',
   googleAndroidClientId:
     '697423680053-dgvhdmd2q8ed0v99j9sjsdhtdmsa17jt.apps.googleusercontent.com',
-  spotifyClientId:
-    process.env.EXPO_PUBLIC_SPOTIFY_CLIENT_ID || 'b2a08eac09364af0aae89bf8859dd7d0',
 };

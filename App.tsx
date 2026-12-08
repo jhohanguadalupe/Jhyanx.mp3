@@ -12,7 +12,6 @@ import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { PlayerProvider, usePlayer } from './src/context/PlayerContext';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { PlaylistsScreen } from './src/screens/PlaylistsScreen';
-import { SpotifyScreen } from './src/screens/SpotifyScreen';
 import { YouTubeMusicScreen } from './src/screens/YouTubeMusicScreen';
 import { COLORS } from './src/theme/colors';
 import type { MainTab } from './src/types/music';
@@ -51,8 +50,6 @@ function MainShell() {
               key={`${playlistsSectionKey}-${playlistsRenderKey}`}
               initialSection={playlistsSectionKey}
             />
-          ) : activeTab === 'spotify' ? (
-            <SpotifyScreen />
           ) : null}
         </View>
         <View
@@ -98,14 +95,6 @@ function MainShell() {
           active={activeTab === 'youtube'}
           activeColor={COLORS.red}
           onPress={() => setActiveTab('youtube')}
-        />
-        <TabButton
-          activeIcon="disc"
-          inactiveIcon="disc-outline"
-          label="Spotify"
-          active={activeTab === 'spotify'}
-          activeColor={COLORS.green}
-          onPress={() => setActiveTab('spotify')}
         />
       </View>
 

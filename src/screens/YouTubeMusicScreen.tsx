@@ -173,8 +173,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const tvVideoWidth = Math.min(windowWidth - 32, windowHeight * 0.74 * (16 / 9));
   const tvVideoHeight = tvVideoWidth * (9 / 16);
-  const webVideoWidth = Math.min(windowWidth - 56, windowHeight * 0.68 * (16 / 9));
-  const webVideoHeight = webVideoWidth * (9 / 16);
+  const isDesktopWeb = Platform.OS === 'web' && windowWidth >= 1000;
 
   const {
     accentColor,
@@ -226,6 +225,16 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [busyInner, setBusyInner] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
+  const hasDesktopQueue = isDesktopWeb && (
+    (isArtistResultView && searchResults !== null) ||
+    ((activeFilter === 'home' || activeFilter === 'likes') &&
+      Boolean(googleAccessToken) &&
+      (youtubeRecommended.length > 0 || youtubeMixLoading))
+  );
+  const webVideoWidth = isDesktopWeb
+    ? Math.min(windowWidth * (hasDesktopQueue ? 0.58 : 0.82), windowHeight * 0.68 * (16 / 9))
+    : Math.min(windowWidth - 56, windowHeight * 0.68 * (16 / 9));
+  const webVideoHeight = webVideoWidth * (9 / 16);
   const [showAllLikes, setShowAllLikes] = useState(false);
   const [tvVisibleCounts, setTvVisibleCounts] = useState<Partial<Record<TvYouTubeListKey, number>>>({});
   const [showSearchBar, setShowSearchBar] = useState(false);
@@ -381,6 +390,90 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const visibleRecommended = visibleYoutubeItems('mix', youtubeRecommended);
   const visibleLikes = visibleYoutubeItems('likes', displayedLikes);
   const visibleBookmarks = visibleYoutubeItems('saved', youtubeBookmarks);
+
+  const youtubePlaylistSection = (activeFilter === 'home' || activeFilter === 'playlists') &&
+    youtubePlaylists.length > 0 ? (
+    <View style={styles.section}>
+      <TouchableOpacity
+        style={styles.sectionHeader}
+        onPress={() => setIsPlaylistSectionExpanded((expanded) => !expanded)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: isPlaylistSectionExpanded }}
+      >
+        <Text style={[styles.sectionTitle, styles.playlistSectionTitle]}>Tus Playlists</Text>
+        <Ionicons
+          name={isPlaylistSectionExpanded ? 'chevron-up' : 'chevron-down'}
+          size={20}
+          color={COLORS.textMuted}
+        />
+      </TouchableOpacity>
+      {isPlaylistSectionExpanded && activeFilter === 'home' ? (
+        <>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.carouselRow}>
+            {visibleYoutubePlaylists.map((pl) => (
+              <TouchableOpacity
+                key={pl.id}
+                style={styles.playlistCard}
+                onPress={() => handleOpenPlaylist(pl)}
+                accessibilityRole="button"
+                accessibilityLabel={`Abrir playlist ${pl.title}`}
+              >
+                {pl.thumbnailUrl ? (
+                  <Image source={{ uri: pl.thumbnailUrl }} style={styles.playlistThumb} />
+                ) : (
+                  <View style={[styles.playlistThumb, styles.thumbFallback]}>
+                    <Ionicons name="musical-notes" size={30} color="#FFF" />
+                  </View>
+                )}
+                <Text style={styles.playlistTitle} numberOfLines={2}>{pl.title}</Text>
+                <Text style={styles.playlistCount}>{pl.itemCount} canciones</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+          {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
+        </>
+      ) : null}
+      {isPlaylistSectionExpanded && activeFilter === 'playlists' ? (
+        <>
+          {visibleYoutubePlaylists.map((pl) => (
+            <TouchableOpacity key={pl.id} style={styles.trackRow} onPress={() => handleOpenPlaylist(pl)}>
+              {pl.thumbnailUrl ? (
+                <Image source={{ uri: pl.thumbnailUrl }} style={styles.rowThumb} />
+              ) : (
+                <View style={[styles.rowThumb, styles.thumbFallback]}><Ionicons name="albums" size={20} color="#FFF" /></View>
+              )}
+              <View style={styles.rowMeta}>
+                <Text style={styles.rowTitle} numberOfLines={1}>{pl.title}</Text>
+                <Text style={styles.rowSub}>Playlist • {pl.itemCount} elementos</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+            </TouchableOpacity>
+          ))}
+          {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
+        </>
+      ) : null}
+    </View>
+  ) : null;
+
+  const youtubeArtistSection = (activeFilter === 'home' || activeFilter === 'channels') &&
+    youtubeSubscriptions.length > 0 ? (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>Tus artistas y canales</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.carouselRow}>
+        {visibleSubscriptions.map((sub) => (
+          <TouchableOpacity key={sub.id} style={styles.channelCard} onPress={() => void handleArtistPress(sub)}>
+            {sub.thumbnailUrl ? (
+              <Image source={{ uri: sub.thumbnailUrl }} style={styles.channelAvatar} />
+            ) : (
+              <View style={[styles.channelAvatar, styles.thumbFallback]}><Ionicons name="person" size={24} color="#FFF" /></View>
+            )}
+            <Text style={styles.channelName} numberOfLines={2}>{sub.title}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+      {renderMoreYoutubeItems('channels', youtubeSubscriptions.length, visibleSubscriptions.length)}
+    </View>
+  ) : null;
 
   const playFromQueue = useCallback(
     (
@@ -785,15 +878,6 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       Alert.alert('Enlace no válido', res.error ?? 'Verifica el enlace.');
       return;
     }
-    if (res.item.platform !== 'youtube') {
-      Alert.alert(
-        'Enlace de Spotify',
-        'Se guardó automáticamente en la pestaña Spotify.'
-      );
-      setUrlInput('');
-      setTitleInput('');
-      return;
-    }
     setUrlInput('');
     setTitleInput('');
     const savedQueue: ActivePlayerMedia[] = [
@@ -941,7 +1025,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         contentContainerStyle={[styles.scrollContent, compact && styles.compactScrollContent]}
         showsVerticalScrollIndicator={false}
       >
+        {!compact ? youtubePlaylistSection : null}
+        {!compact ? youtubeArtistSection : null}
         {activeMedia ? (
+          <View style={hasDesktopQueue && !compact ? styles.desktopPlaybackRow : undefined}>
           <View
             style={[
               styles.playerCard,
@@ -949,7 +1036,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               !compact &&
                 Platform.OS === 'web' && {
                   width: webVideoWidth + 24,
-                  alignSelf: 'center',
+                  alignSelf: isDesktopWeb ? 'stretch' : 'center',
                 },
             ]}
           >
@@ -1130,6 +1217,122 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               </Text>
             ) : null}
           </View>
+          {isDesktopWeb && !compact && (
+            (isArtistResultView && searchResults !== null) ||
+            ((activeFilter === 'home' || activeFilter === 'likes') &&
+              googleAccessToken &&
+              (youtubeRecommended.length > 0 || youtubeMixLoading))
+          ) ? (
+            <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 82, width: Math.min(windowWidth * 0.3, 420) }]}>
+              {isArtistResultView && searchResults ? (
+                <>
+                  <View style={styles.desktopQueueHeader}>
+                    <View style={styles.desktopQueueHeading}>
+                      <Text style={styles.desktopQueueTitle} numberOfLines={1}>{artistResultName}</Text>
+                      <Text style={styles.desktopQueueSubtitle}>
+                        {searchResults.length} {searchResults.length === 1 ? 'canción' : 'canciones'}
+                      </Text>
+                    </View>
+                    <View style={styles.artistSortWrap}>
+                      <TouchableOpacity
+                        style={styles.artistSortButton}
+                        onPress={() => setIsArtistSortMenuOpen((open) => !open)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Ordenar canciones del artista"
+                      >
+                        <Ionicons name="swap-vertical" size={14} color={COLORS.cyan} />
+                        <Text style={styles.desktopSortLabel}>
+                          {artistSortOrder === 'popular' ? 'Popularidad' : artistSortOrder === 'newest' ? 'Recientes' : 'Antiguas'}
+                        </Text>
+                        <Ionicons name={isArtistSortMenuOpen ? 'chevron-up' : 'chevron-down'} size={12} color={COLORS.textSecondary} />
+                      </TouchableOpacity>
+                      {isArtistSortMenuOpen ? (
+                        <View style={styles.artistSortMenu}>
+                          {([
+                            ['popular', 'Más populares', 'trending-up'],
+                            ['newest', 'Más recientes', 'time-outline'],
+                            ['oldest', 'Más antiguas', 'hourglass-outline'],
+                          ] as const).map(([value, label, icon]) => (
+                            <TouchableOpacity
+                              key={value}
+                              style={[styles.artistSortOption, artistSortOrder === value && styles.artistSortOptionActive]}
+                              onPress={() => { setArtistSortOrder(value); setIsArtistSortMenuOpen(false); }}
+                            >
+                              <Ionicons name={icon} size={15} color={artistSortOrder === value ? COLORS.cyan : COLORS.textSecondary} />
+                              <Text style={[styles.artistSortOptionText, artistSortOrder === value && styles.artistSortOptionTextActive]}>{label}</Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      ) : null}
+                    </View>
+                  </View>
+                  <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
+                    {visibleSearchResults?.map((video) => (
+                      <VideoTrackRow
+                        key={video.id}
+                        video={video}
+                        isActive={activeMedia.id === video.id}
+                        accentColor={accentColor}
+                        onPress={() => playFromQueue(
+                          videosToMediaQueue(orderedSearchResults || searchResults),
+                          Math.max(0, (orderedSearchResults || searchResults).findIndex((item) => item.id === video.id)),
+                          video.channelTitle
+                        )}
+                      />
+                    ))}
+                    {artistNextPageToken ? (
+                      <TouchableOpacity
+                        style={styles.artistLoadMoreButton}
+                        onPress={() => void handleLoadMoreArtistSongs()}
+                        disabled={isLoadingMoreArtistSongs}
+                      >
+                        {isLoadingMoreArtistSongs ? <ActivityIndicator size="small" color={COLORS.cyan} /> : <Ionicons name="chevron-down" size={16} color={COLORS.cyan} />}
+                        <Text style={styles.artistLoadMoreText}>{isLoadingMoreArtistSongs ? 'Cargando…' : 'Cargar más'}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </ScrollView>
+                </>
+              ) : (activeFilter === 'home' || activeFilter === 'likes') && googleAccessToken ? (
+                <>
+                  <View style={styles.desktopQueueHeader}>
+                    <View style={styles.desktopQueueHeading}>
+                      <Text style={styles.desktopQueueTitle}>Para ti</Text>
+                      <Text style={styles.desktopQueueSubtitle}>Según tus gustos</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.mixBtn}
+                      onPress={() => refreshYouTubeMix()}
+                      disabled={youtubeMixLoading}
+                      accessibilityLabel="Mezclar recomendaciones"
+                    >
+                      {youtubeMixLoading ? <ActivityIndicator size="small" color="#030303" /> : <Ionicons name="shuffle" size={14} color="#030303" />}
+                      <Text style={styles.mixBtnText}>{youtubeMixLoading ? '…' : 'Mezclar'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
+                    {visibleRecommended.map((video) => (
+                      <VideoTrackRow
+                        key={`desktop-mix-${video.id}`}
+                        video={video}
+                        isActive={activeMedia.id === video.id}
+                        accentColor={accentColor}
+                        onPress={() => playFromQueue(
+                          videosToMediaQueue(youtubeRecommended),
+                          youtubeRecommended.findIndex((item) => item.id === video.id),
+                          video.channelTitle,
+                          'mix'
+                        )}
+                      />
+                    ))}
+                    {youtubeMixLoading && youtubeRecommended.length === 0 ? (
+                      <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Armando tu mix…</Text></View>
+                    ) : null}
+                  </ScrollView>
+                </>
+              ) : null}
+            </View>
+          ) : null}
+          </View>
         ) : null}
 
         {!compact ? <>
@@ -1168,7 +1371,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : null}
 
-        {searchResults ? (
+        {searchResults && !(isDesktopWeb && activeMedia && isArtistResultView) ? (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>
@@ -1318,7 +1521,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : (
           <>
-            {(activeFilter === 'home' || activeFilter === 'playlists') &&
+            {false && (activeFilter === 'home' || activeFilter === 'playlists') &&
             youtubePlaylists.length > 0 ? (
               <View style={styles.section}>
                 <TouchableOpacity
@@ -1420,7 +1623,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               </View>
             ) : null}
 
-            {(activeFilter === 'home' || activeFilter === 'channels') &&
+            {false && (activeFilter === 'home' || activeFilter === 'channels') &&
             youtubeSubscriptions.length > 0 ? (
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Tus artistas y canales</Text>
@@ -1459,7 +1662,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               </View>
             ) : null}
 
-            {(activeFilter === 'home' || activeFilter === 'likes') &&
+            {!(isDesktopWeb && activeMedia) &&
+            (activeFilter === 'home' || activeFilter === 'likes') &&
             googleAccessToken &&
             (youtubeRecommended.length > 0 || youtubeMixLoading) ? (
               <View style={styles.section}>
@@ -1866,6 +2070,51 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 0, 51, 0.28)',
   },
+  desktopPlaybackRow: {
+    width: '100%',
+    maxWidth: 1500,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+    gap: 16,
+    marginBottom: 18,
+  },
+  desktopQueuePanel: {
+    flexShrink: 0,
+    padding: 10,
+    borderRadius: 18,
+    backgroundColor: COLORS.bgElevated,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 0, 51, 0.28)',
+    overflow: 'visible',
+  },
+  desktopQueueHeader: {
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 6,
+    zIndex: 10,
+  },
+  desktopQueueHeading: {
+    flex: 1,
+    minWidth: 0,
+  },
+  desktopQueueTitle: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  desktopQueueSubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  desktopQueueScroll: {
+    flex: 1,
+  },
   compactPlayerCard: {
     padding: 8,
     marginBottom: 0,
@@ -2038,6 +2287,11 @@ const styles = StyleSheet.create({
   artistSortButtonText: {
     color: '#FFFFFF',
     fontSize: 12,
+    fontWeight: '700',
+  },
+  desktopSortLabel: {
+    color: '#FFFFFF',
+    fontSize: 10.5,
     fontWeight: '700',
   },
   artistSortMenu: {

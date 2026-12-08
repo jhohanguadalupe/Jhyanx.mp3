@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { GoogleSignInButton, SpotifySignInButton } from './OAuthButtons';
+import { GoogleSignInButton } from './OAuthButtons';
 import { useAuth } from '../context/AuthContext';
 import { COLORS } from '../theme/colors';
 
@@ -21,10 +21,6 @@ export function WebAccountModal() {
     googleAccessToken,
     googleProfile,
     signOutGoogle,
-    spotifyClientId,
-    spotifyAccessToken,
-    spotifyProfile,
-    signOutSpotify,
     isAccountModalOpen,
     closeAccountModal,
     redirectUriPreview,
@@ -46,8 +42,8 @@ export function WebAccountModal() {
                 <View style={styles.brandDot} />
                 <Text style={styles.eyebrow}>JHYANX WEB</Text>
               </View>
-              <Text style={styles.title}>Mis cuentas</Text>
-              <Text style={styles.subtitle}>Conecta tus servicios para personalizar tu música.</Text>
+              <Text style={styles.title}>Mi cuenta</Text>
+              <Text style={styles.subtitle}>Conecta Google para sincronizar tu música de YouTube.</Text>
             </View>
             <TouchableOpacity
               onPress={closeAccountModal}
@@ -65,7 +61,7 @@ export function WebAccountModal() {
           >
             <View style={styles.sectionHeading}>
               <Text style={styles.sectionTitle}>Tus servicios</Text>
-              <Text style={styles.sectionHint}>Accesos independientes</Text>
+              <Text style={styles.sectionHint}>Cuenta para YouTube</Text>
             </View>
 
             <View style={[styles.accountCard, styles.googleCard]}>
@@ -106,44 +102,6 @@ export function WebAccountModal() {
               )}
             </View>
 
-            <View style={[styles.accountCard, styles.spotifyCard]}>
-              <View style={[styles.providerIcon, styles.spotifyIcon]}>
-                <Ionicons name="musical-notes" size={20} color="#09130D" />
-              </View>
-              <View style={styles.accountDetails}>
-                <View style={styles.nameLine}>
-                  <Text style={styles.providerName}>Spotify</Text>
-                  <View style={[styles.statusPill, spotifyAccessToken ? styles.connectedPill : styles.disconnectedPill]}>
-                    <View style={[styles.statusDot, spotifyAccessToken ? styles.connectedDot : styles.disconnectedDot]} />
-                    <Text style={[styles.statusText, spotifyAccessToken ? styles.connectedText : styles.disconnectedText]}>
-                      {spotifyAccessToken ? 'Conectada' : 'Desconectada'}
-                    </Text>
-                  </View>
-                </View>
-                <Text style={styles.accountName} numberOfLines={1}>
-                  {spotifyAccessToken
-                    ? spotifyProfile?.displayName || 'Sesión activa'
-                    : spotifyClientId
-                      ? 'Playlists, guardados y artistas'
-                      : 'Falta configurar Spotify para web'}
-                </Text>
-              </View>
-              {spotifyAccessToken ? (
-                <TouchableOpacity
-                  onPress={() => void signOutSpotify()}
-                  style={styles.signOutButton}
-                  accessibilityRole="button"
-                >
-                  <Ionicons name="log-out-outline" size={16} color={COLORS.red} />
-                  <Text style={styles.signOutText}>Salir</Text>
-                </TouchableOpacity>
-              ) : (
-                <View style={styles.connectButtonWrap}>
-                  <SpotifySignInButton label="Conectar" />
-                </View>
-              )}
-            </View>
-
             <TouchableOpacity
               style={styles.detailsToggle}
               onPress={() => setShowOAuthDetails((shown) => !shown)}
@@ -174,9 +132,6 @@ export function WebAccountModal() {
                   Google Cloud → OAuth Client (Web): agrega esta dirección en las URI de
                   redirección autorizadas y el dominio en los orígenes de JavaScript.
                 </Text>
-                <Text style={styles.helpText}>
-                  Spotify Dashboard → Redirect URIs: agrega esta misma dirección.
-                </Text>
                 {!googleWebClientId ? (
                   <Text style={styles.helpText}>Google todavía no tiene un Client ID web configurado.</Text>
                 ) : null}
@@ -186,8 +141,8 @@ export function WebAccountModal() {
             <View style={styles.privacyNote}>
               <Ionicons name="shield-checkmark-outline" size={17} color={COLORS.textMuted} />
               <Text style={styles.privacyText}>
-                Tus sesiones se guardan en este navegador. Google y Spotify pueden pedirte iniciar
-                sesión de nuevo cuando venza el acceso.
+                Tu sesión de Google se guarda en este navegador y puede pedirte iniciar sesión de
+                nuevo cuando venza el acceso.
               </Text>
             </View>
 
@@ -293,7 +248,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#111321',
   },
   googleCard: { borderColor: 'rgba(255,255,255,0.10)' },
-  spotifyCard: { borderColor: 'rgba(29,185,84,0.22)' },
   providerIcon: {
     width: 44,
     height: 44,
@@ -302,7 +256,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   googleIcon: { backgroundColor: '#FFFFFF' },
-  spotifyIcon: { backgroundColor: COLORS.green },
   accountDetails: { flex: 1, minWidth: 0 },
   nameLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 },
   providerName: { color: COLORS.text, fontWeight: '800', fontSize: 14 },

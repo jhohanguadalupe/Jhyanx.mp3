@@ -1,15 +1,9 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect } from 'react';
 import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import * as AuthSession from 'expo-auth-session';
 import * as Google from 'expo-auth-session/providers/google';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { COLORS } from '../theme/colors';
-
-const SPOTIFY_DISCOVERY: AuthSession.DiscoveryDocument = {
-  authorizationEndpoint: 'https://accounts.spotify.com/authorize',
-  tokenEndpoint: 'https://accounts.spotify.com/api/token',
-};
 
 function GoogleAuthInner({
   webClientId,
@@ -122,122 +116,6 @@ export function GoogleSignInButton({
   );
 }
 
-function SpotifyAuthInner({
-  clientId,
-  label,
-}: {
-  clientId: string;
-  label: string;
-}) {
-  const { completeSpotifySignIn, setSpotifyError, redirectUriPreview } = useAuth();
-
-  const redirectUri = useMemo(
-    () =>
-      Platform.OS === 'web'
-        ? redirectUriPreview
-        : AuthSession.makeRedirectUri({
-            scheme: 'jhyanxmp3',
-            path: 'oauthredirect',
-            native: 'jhyanxmp3://oauthredirect',
-          }),
-    [redirectUriPreview]
-  );
-
-  const [request, response, promptAsync] = AuthSession.useAuthRequest(
-    {
-      clientId,
-      scopes: [
-        'user-read-private',
-        'user-read-email',
-        'playlist-read-private',
-        'user-library-read',
-        'user-top-read',
-      ],
-      usePKCE: true,
-      responseType: AuthSession.ResponseType.Code,
-      redirectUri,
-    },
-    SPOTIFY_DISCOVERY
-  );
-
-  useEffect(() => {
-    if (!response) return;
-    if (response.type === 'success' && response.params?.code) {
-      AuthSession.exchangeCodeAsync(
-        {
-          clientId,
-          code: response.params.code,
-          redirectUri,
-          extraParams: {
-            code_verifier: request?.codeVerifier || '',
-          },
-        },
-        SPOTIFY_DISCOVERY
-      )
-        .then((tokenRes) => {
-          if (tokenRes.accessToken) {
-            completeSpotifySignIn(tokenRes.accessToken);
-          } else {
-            setSpotifyError('Spotify no devolvió un token válido.');
-          }
-        })
-        .catch((err) => {
-          setSpotifyError(
-            err instanceof Error
-              ? err.message
-              : 'No se pudo completar la conexión con Spotify.'
-          );
-        });
-    } else if (response.type === 'error') {
-      setSpotifyError(
-        response.error?.message || 'Error al conectar con Spotify.'
-      );
-    }
-  }, [
-    clientId,
-    completeSpotifySignIn,
-    redirectUri,
-    request?.codeVerifier,
-    response,
-    setSpotifyError,
-  ]);
-
-  return (
-    <TouchableOpacity
-      style={[styles.spotifyBtn, !request && { opacity: 0.6 }]}
-      disabled={!request}
-      onPress={() => promptAsync()}
-    >
-      <Ionicons name="disc" size={18} color="#030303" />
-      <Text style={styles.spotifyBtnText}>{label}</Text>
-    </TouchableOpacity>
-  );
-}
-
-export function SpotifySignInButton({
-  label = 'Conectar cuenta de Spotify',
-  onMissingConfig,
-}: {
-  label?: string;
-  onMissingConfig?: () => void;
-}) {
-  const { spotifyClientId, openAccountModal } = useAuth();
-
-  if (!spotifyClientId) {
-    return (
-      <TouchableOpacity
-        style={styles.spotifyBtn}
-        onPress={onMissingConfig ?? openAccountModal}
-      >
-        <Ionicons name="key-outline" size={18} color="#030303" />
-        <Text style={styles.spotifyBtnText}>Configurar Spotify Client ID</Text>
-      </TouchableOpacity>
-    );
-  }
-
-  return <SpotifyAuthInner clientId={spotifyClientId} label={label} />;
-}
-
 const styles = StyleSheet.create({
   googleBtn: {
     flexDirection: 'row',
@@ -260,21 +138,6 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
   },
   googleBtnText: {
-    color: '#030303',
-    fontSize: 13.5,
-    fontWeight: '800',
-  },
-  spotifyBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: COLORS.green,
-    borderRadius: 22,
-    paddingVertical: 11,
-    paddingHorizontal: 16,
-  },
-  spotifyBtnText: {
     color: '#030303',
     fontSize: 13.5,
     fontWeight: '800',

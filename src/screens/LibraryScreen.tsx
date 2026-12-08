@@ -439,7 +439,7 @@ export function LibraryScreen() {
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Agregar URL de audio o radio</Text>
             <Text style={styles.modalSub}>
-              Pega un enlace directo a un MP3/AAC/stream online (para YouTube o Spotify usa la pestaña Online).
+              Pega un enlace directo a un MP3/AAC/stream online (para YouTube usa su sección).
             </Text>
 
             <TextInput

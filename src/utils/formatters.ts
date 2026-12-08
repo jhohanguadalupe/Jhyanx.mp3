@@ -94,21 +94,6 @@ export function parseOnlineMusicUrl(rawUrl: string): ParsedOnlineUrl | null {
       }
     }
 
-    if (host.includes('spotify.com')) {
-      // e.g. /track/abc, /playlist/xyz, /album/123, /intl-es/track/abc
-      const cleanPath = parsed.pathname.replace(/^\/intl-[a-z-]+/, '');
-      const segments = cleanPath.split('/').filter(Boolean);
-      const validTypes = ['track', 'album', 'playlist', 'artist', 'episode', 'show'];
-      if (segments.length >= 2 && validTypes.includes(segments[0])) {
-        const [kind, itemId] = segments;
-        return {
-          platform: 'spotify',
-          embedUrl: `https://open.spotify.com/embed/${kind}/${itemId}?utm_source=generator&theme=0`,
-          deepLinkUrl: `spotify://${kind}/${itemId}`,
-          defaultTitle: `Spotify ${kind}`,
-        };
-      }
-    }
   } catch {
     return null;
   }

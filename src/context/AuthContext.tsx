@@ -24,17 +24,6 @@ import {
   type YouTubeSubscriptionItem,
   type YouTubeVideoItem,
 } from '../services/youtubeApi';
-import {
-  fetchPopularSpotifyTracks,
-  fetchSpotifyPlaylists,
-  fetchSpotifyProfile,
-  fetchSpotifySavedTracks,
-  fetchSpotifyTopArtists,
-  type SpotifyArtistSummary,
-  type SpotifyPlaylistSummary,
-  type SpotifyTrackItem,
-  type SpotifyUserProfile,
-} from '../services/spotifyApi';
 import { COLORS } from '../theme/colors';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -107,9 +96,6 @@ interface StoredAuthConfig {
   googleAccessToken: string | null;
   googleTokenExpiresAt?: number | null;
   googleProfile: GoogleUserProfile | null;
-  spotifyClientId: string;
-  spotifyAccessToken: string | null;
-  spotifyProfile: SpotifyUserProfile | null;
 }
 
 interface AuthContextValue {
@@ -131,7 +117,6 @@ interface AuthContextValue {
   saveOAuthClientIds: (ids: {
     googleWebClientId: string;
     googleAndroidClientId: string;
-    spotifyClientId: string;
   }) => Promise<void>;
   completeGoogleSignIn: (
     accessToken: string,
@@ -142,25 +127,6 @@ interface AuthContextValue {
   refreshYouTubePreferences: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
   setYoutubeError: (msg: string | null) => void;
-
-  // Spotify OAuth & Preferences
-  spotifyClientId: string;
-  spotifyAccessToken: string | null;
-  spotifyProfile: SpotifyUserProfile | null;
-  spotifyPlaylists: SpotifyPlaylistSummary[];
-  spotifySavedTracks: SpotifyTrackItem[];
-  spotifyTopArtists: SpotifyArtistSummary[];
-  spotifyPopularTracks: SpotifyTrackItem[];
-  spotifyPopularLoading: boolean;
-  spotifyPopularError: string | null;
-  refreshSpotifyPopularTracks: () => Promise<void>;
-  spotifyLoading: boolean;
-  spotifyError: string | null;
-  setSpotifyClientId: (clientId: string) => Promise<void>;
-  completeSpotifySignIn: (accessToken: string) => Promise<void>;
-  refreshSpotifyPreferences: () => Promise<void>;
-  signOutSpotify: () => Promise<void>;
-  setSpotifyError: (msg: string | null) => void;
 
   // App Preferences (scoped per Google user or guest)
   appPrefs: AppPreferences;
@@ -198,22 +164,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const youtubeExtraSeedsRef = useRef<string[]>([]);
   const recentMixIdsRef = useRef<string[]>([]);
 
-  const [spotifyClientId, setSpotifyClientIdState] = useState(
-    OAUTH_DEFAULTS.spotifyClientId
-  );
-  const [spotifyAccessToken, setSpotifyAccessToken] = useState<string | null>(null);
-  const [spotifyProfile, setSpotifyProfile] = useState<SpotifyUserProfile | null>(null);
-
-  const [spotifyPlaylists, setSpotifyPlaylists] = useState<SpotifyPlaylistSummary[]>([]);
-  const [spotifySavedTracks, setSpotifySavedTracks] = useState<SpotifyTrackItem[]>([]);
-  const [spotifyTopArtists, setSpotifyTopArtists] = useState<SpotifyArtistSummary[]>([]);
-  const [spotifyPopularTracks, setSpotifyPopularTracks] = useState<SpotifyTrackItem[]>([]);
-  const [spotifyPopularLoading, setSpotifyPopularLoading] = useState(false);
-  const [spotifyPopularError, setSpotifyPopularError] = useState<string | null>(null);
-  const spotifyPopularRotationRef = useRef(0);
-  const [spotifyLoading, setSpotifyLoading] = useState(false);
-  const [spotifyError, setSpotifyError] = useState<string | null>(null);
-
   const [appPrefs, setAppPrefs] = useState<AppPreferences>(DEFAULT_APP_PREFS);
   const [loopPhase, setLoopPhase] = useState(0);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
@@ -234,9 +184,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     googleAccessToken: null,
     googleTokenExpiresAt: null,
     googleProfile: null,
-    spotifyClientId: OAUTH_DEFAULTS.spotifyClientId,
-    spotifyAccessToken: null,
-    spotifyProfile: null,
   });
   const googleRefreshTokenRef = useRef<string | null>(null);
 
@@ -247,18 +194,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       googleAccessToken,
       googleTokenExpiresAt: configRef.current.googleTokenExpiresAt,
       googleProfile,
-      spotifyClientId,
-      spotifyAccessToken,
-      spotifyProfile,
     };
   }, [
     googleAccessToken,
     googleAndroidClientId,
     googleProfile,
     googleWebClientId,
-    spotifyAccessToken,
-    spotifyClientId,
-    spotifyProfile,
   ]);
 
   const redirectUriPreview = useMemo(() => {
@@ -477,65 +418,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [buildCurrentConfig, getFreshGoogleAccessToken, persistAuthConfig]
   );
 
-  const loadSpotifyWithToken = useCallback(
-    async (token: string, configSnapshot?: StoredAuthConfig) => {
-      setSpotifyLoading(true);
-      setSpotifyError(null);
-      try {
-        const [prof, pls, saved, artists] = await Promise.all([
-          fetchSpotifyProfile(token),
-          fetchSpotifyPlaylists(token),
-          fetchSpotifySavedTracks(token),
-          fetchSpotifyTopArtists(token).catch(() => []),
-        ]);
-        setSpotifyProfile(prof);
-        setSpotifyPlaylists(pls);
-        setSpotifySavedTracks(saved);
-        setSpotifyTopArtists(artists);
-
-        if (saved.length === 0 && artists.length === 0 && pls.length === 0) {
-          setSpotifyPopularLoading(true);
-          setSpotifyPopularError(null);
-          try {
-            const popular = await fetchPopularSpotifyTracks(token, spotifyPopularRotationRef.current);
-            setSpotifyPopularTracks(popular);
-            spotifyPopularRotationRef.current = (spotifyPopularRotationRef.current + 1) % 3;
-          } catch {
-            setSpotifyPopularError('No se pudieron cargar los éxitos populares de Spotify.');
-          } finally {
-            setSpotifyPopularLoading(false);
-          }
-        } else {
-          setSpotifyPopularTracks([]);
-          setSpotifyPopularError(null);
-        }
-
-        const base = configSnapshot || buildCurrentConfig();
-        await persistAuthConfig({
-          ...base,
-          spotifyAccessToken: token,
-          spotifyProfile: prof,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg === 'SPOTIFY_SESSION_EXPIRED') {
-          setSpotifyAccessToken(null);
-          setSpotifyError('Tu sesión de Spotify expiró. Vuelve a conectar Spotify.');
-          const base = configSnapshot || buildCurrentConfig();
-          await persistAuthConfig({
-            ...base,
-            spotifyAccessToken: null,
-          });
-        } else {
-          setSpotifyError(msg || 'No se pudieron cargar tus preferencias de Spotify.');
-        }
-      } finally {
-        setSpotifyLoading(false);
-      }
-    },
-    [buildCurrentConfig, persistAuthConfig]
-  );
-
   // Hydrate stored config once on mount (including legacy v1 Google data if present)
   useEffect(() => {
     if (hydratedRef.current) return;
@@ -557,7 +439,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (raw) {
           const parsed: StoredAuthConfig = JSON.parse(raw);
-          configRef.current = { ...configRef.current, ...parsed };
+          configRef.current = {
+            googleWebClientId: parsed.googleWebClientId || OAUTH_DEFAULTS.googleWebClientId,
+            googleAndroidClientId: parsed.googleAndroidClientId || OAUTH_DEFAULTS.googleAndroidClientId,
+            googleAccessToken: parsed.googleAccessToken || null,
+            googleTokenExpiresAt: parsed.googleTokenExpiresAt || null,
+            googleProfile: parsed.googleProfile || null,
+          };
           setGoogleWebIdState(
             parsed.googleWebClientId || OAUTH_DEFAULTS.googleWebClientId
           );
@@ -566,20 +454,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           );
           setGoogleAccessToken(parsed.googleAccessToken || null);
           setGoogleProfile(parsed.googleProfile || null);
-          setSpotifyClientIdState(
-            parsed.spotifyClientId || OAUTH_DEFAULTS.spotifyClientId
-          );
-          setSpotifyAccessToken(parsed.spotifyAccessToken || null);
-          setSpotifyProfile(parsed.spotifyProfile || null);
-
           const savedGoogleToken =
             parsed.googleAccessToken || (await getFreshGoogleAccessToken(null));
           if (savedGoogleToken) {
             setGoogleAccessToken(savedGoogleToken);
             loadYouTubeWithToken(savedGoogleToken, parsed);
           }
-          if (parsed.spotifyAccessToken) {
-            loadSpotifyWithToken(parsed.spotifyAccessToken, parsed);
+          // Discard old Spotify credentials during migration; the app no longer uses Spotify.
+          if ('spotifyAccessToken' in parsed || 'spotifyClientId' in parsed) {
+            await persistAuthConfig(configRef.current);
           }
           return;
         }
@@ -594,9 +477,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           googleAccessToken: legacy.accessToken || null,
           googleTokenExpiresAt: null,
           googleProfile: legacy.profile || null,
-          spotifyClientId: '',
-          spotifyAccessToken: null,
-          spotifyProfile: null,
         };
         configRef.current = { ...configRef.current, ...migrated };
         setGoogleWebIdState(migrated.googleWebClientId);
@@ -614,25 +494,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, [getFreshGoogleAccessToken, loadSpotifyWithToken, loadYouTubeWithToken]);
+  }, [getFreshGoogleAccessToken, loadYouTubeWithToken, persistAuthConfig]);
 
   const saveOAuthClientIds = useCallback(
     async (ids: {
       googleWebClientId: string;
       googleAndroidClientId: string;
-      spotifyClientId: string;
     }) => {
       const cleanWeb = ids.googleWebClientId.trim();
       const cleanAndroid = ids.googleAndroidClientId.trim();
-      const cleanSpotify = ids.spotifyClientId.trim();
       setGoogleWebIdState(cleanWeb);
       setGoogleAndroidIdState(cleanAndroid);
-      setSpotifyClientIdState(cleanSpotify);
       await persistAuthConfig(
         buildCurrentConfig({
           googleWebClientId: cleanWeb,
           googleAndroidClientId: cleanAndroid,
-          spotifyClientId: cleanSpotify,
         })
       );
     },
@@ -751,64 +627,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
   }, [buildCurrentConfig, persistAuthConfig]);
 
-  const setSpotifyClientId = useCallback(
-    async (clientId: string) => {
-      const clean = clientId.trim();
-      setSpotifyClientIdState(clean);
-      await persistAuthConfig(buildCurrentConfig({ spotifyClientId: clean }));
-    },
-    [buildCurrentConfig, persistAuthConfig]
-  );
-
-  const completeSpotifySignIn = useCallback(
-    async (token: string) => {
-      setSpotifyAccessToken(token);
-      await loadSpotifyWithToken(token);
-    },
-    [loadSpotifyWithToken]
-  );
-
-  const refreshSpotifyPreferences = useCallback(async () => {
-    if (!spotifyAccessToken) return;
-    await loadSpotifyWithToken(spotifyAccessToken);
-  }, [loadSpotifyWithToken, spotifyAccessToken]);
-
-  const refreshSpotifyPopularTracks = useCallback(async () => {
-    if (!spotifyAccessToken) return;
-    const nextRotation = spotifyPopularRotationRef.current;
-    spotifyPopularRotationRef.current = (nextRotation + 1) % 3;
-    setSpotifyPopularLoading(true);
-    setSpotifyPopularError(null);
-    try {
-      const popular = await fetchPopularSpotifyTracks(spotifyAccessToken, nextRotation);
-      setSpotifyPopularTracks(popular);
-      if (popular.length === 0) {
-        setSpotifyPopularError('Spotify no devolvió canciones populares esta vez. Intenta actualizar otra vez.');
-      }
-    } catch {
-      setSpotifyPopularError('No se pudieron actualizar los éxitos populares de Spotify.');
-    } finally {
-      setSpotifyPopularLoading(false);
-    }
-  }, [spotifyAccessToken]);
-
-  const signOutSpotify = useCallback(async () => {
-    setSpotifyAccessToken(null);
-    setSpotifyProfile(null);
-    setSpotifyPlaylists([]);
-    setSpotifySavedTracks([]);
-    setSpotifyTopArtists([]);
-    setSpotifyPopularTracks([]);
-    setSpotifyPopularError(null);
-    setSpotifyError(null);
-    await persistAuthConfig(
-      buildCurrentConfig({
-        spotifyAccessToken: null,
-        spotifyProfile: null,
-      })
-    );
-  }, [buildCurrentConfig, persistAuthConfig]);
-
   const updateAppPrefs = useCallback(
     async (patch: Partial<AppPreferences>) => {
       const profileKey = googleProfile?.id || 'guest';
@@ -881,24 +699,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     recordYouTubeSeed,
     signOutGoogle,
     setYoutubeError,
-
-    spotifyClientId,
-    spotifyAccessToken,
-    spotifyProfile,
-    spotifyPlaylists,
-    spotifySavedTracks,
-    spotifyTopArtists,
-    spotifyPopularTracks,
-    spotifyPopularLoading,
-    spotifyPopularError,
-    refreshSpotifyPopularTracks,
-    spotifyLoading,
-    spotifyError,
-    setSpotifyClientId,
-    completeSpotifySignIn,
-    refreshSpotifyPreferences,
-    signOutSpotify,
-    setSpotifyError,
 
     appPrefs,
     accentColor,

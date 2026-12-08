@@ -63,16 +63,6 @@ const DEFAULT_BOOKMARKS: OnlineBookmark[] = [
     deepLinkUrl: 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
     addedAt: 1,
   },
-  {
-    id: 'sp-mint-demo',
-    platform: 'spotify',
-    title: 'Today’s Top Hits (Spotify)',
-    url: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
-    embedUrl:
-      'https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M?utm_source=generator&theme=0',
-    deepLinkUrl: 'spotify://playlist/37i9dQZF1DXcBWIGoYBM5M',
-    addedAt: 2,
-  },
 ];
 
 interface PlayerContextValue {
@@ -150,7 +140,7 @@ interface PlayerContextValue {
   setSleepTimerEndOfTrack: () => void;
   cancelSleepTimer: () => void;
 
-  // Online Hub (YouTube / Spotify)
+  // Online Hub (YouTube)
   onlineBookmarks: OnlineBookmark[];
   addOnlineBookmark: (
     rawUrl: string,
@@ -364,7 +354,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         if (rawFavorites) setFavoriteIds(JSON.parse(rawFavorites));
         if (rawLyrics) setLyricsMap(JSON.parse(rawLyrics));
         if (rawEq) setEqState(JSON.parse(rawEq));
-        if (rawBookmarks) setOnlineBookmarks(JSON.parse(rawBookmarks));
+        if (rawBookmarks) {
+          const savedBookmarks = JSON.parse(rawBookmarks) as OnlineBookmark[];
+          setOnlineBookmarks(savedBookmarks.filter((bookmark) => bookmark.platform === 'youtube'));
+        }
         if (rawRecents) setRecentIds(JSON.parse(rawRecents));
       } catch {
         // Ignore corrupted storage entries
@@ -1298,7 +1291,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         return {
           ok: false,
           error:
-            'Enlace no reconocido. Pega un enlace válido de YouTube (youtube.com / youtu.be) o Spotify (open.spotify.com).',
+            'Enlace no reconocido. Pega un enlace válido de YouTube (youtube.com / youtu.be).',
         };
       }
       const item: OnlineBookmark = {

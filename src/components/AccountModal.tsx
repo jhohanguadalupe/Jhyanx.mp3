@@ -18,7 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ACCENT_THEMES, useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
-import { GoogleSignInButton, SpotifySignInButton } from './OAuthButtons';
+import { GoogleSignInButton } from './OAuthButtons';
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5];
 
@@ -34,15 +34,6 @@ export function AccountModal() {
     saveOAuthClientIds,
     refreshYouTubePreferences,
     signOutGoogle,
-
-    spotifyClientId,
-    spotifyAccessToken,
-    spotifyProfile,
-    spotifyPlaylists,
-    spotifySavedTracks,
-    spotifyError,
-    refreshSpotifyPreferences,
-    signOutSpotify,
 
     appPrefs,
     accentColor,
@@ -71,7 +62,6 @@ export function AccountModal() {
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [draftGoogleWeb, setDraftGoogleWeb] = useState(googleWebClientId);
   const [draftGoogleAndroid, setDraftGoogleAndroid] = useState(googleAndroidClientId);
-  const [draftSpotifyId, setDraftSpotifyId] = useState(spotifyClientId);
   const [draftName, setDraftName] = useState(appPrefs.customDisplayName);
   const [showDeveloperKeys, setShowDeveloperKeys] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
@@ -81,7 +71,6 @@ export function AccountModal() {
     if (isAccountModalOpen) {
       setDraftGoogleWeb(googleWebClientId);
       setDraftGoogleAndroid(googleAndroidClientId);
-      setDraftSpotifyId(spotifyClientId);
       setDraftName(appPrefs.customDisplayName);
       setInlineNotice(null);
     }
@@ -90,7 +79,6 @@ export function AccountModal() {
     googleAndroidClientId,
     googleWebClientId,
     isAccountModalOpen,
-    spotifyClientId,
   ]);
 
   useEffect(() => {
@@ -124,7 +112,6 @@ export function AccountModal() {
     await saveOAuthClientIds({
       googleWebClientId: draftGoogleWeb,
       googleAndroidClientId: draftGoogleAndroid,
-      spotifyClientId: draftSpotifyId,
     });
     if (Platform.OS === 'web' && !draftGoogleWeb.trim() && draftGoogleAndroid.trim()) {
       setInlineNotice(
@@ -314,54 +301,6 @@ export function AccountModal() {
                     <Text style={styles.errorText}>{youtubeError}</Text>
                   ) : null}
                   <GoogleSignInButton />
-                </>
-              )}
-            </View>
-
-            {/* Spotify Connection Section */}
-            <View style={styles.sectionCard}>
-              <View style={styles.sectionTitleRow}>
-                <Ionicons name="disc" size={18} color={COLORS.green} />
-                <Text style={styles.sectionTitle}>Preferencias de Spotify</Text>
-              </View>
-
-              {spotifyAccessToken ? (
-                <>
-                  <Text style={[styles.statusGood, { color: COLORS.green }]}>
-                    {spotifyProfile?.displayName || 'Spotify conectado'} •{' '}
-                    {spotifyPlaylists.length} playlists •{' '}
-                    {spotifySavedTracks.length} guardadas
-                  </Text>
-                  <View style={styles.btnRow}>
-                    <TouchableOpacity
-                      style={styles.smallBtn}
-                      onPress={refreshSpotifyPreferences}
-                    >
-                      <Ionicons name="refresh" size={16} color={COLORS.green} />
-                      <Text style={[styles.smallBtnText, { color: COLORS.green }]}>
-                        Actualizar
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.smallBtn, styles.dangerBtn]}
-                      onPress={signOutSpotify}
-                    >
-                      <Ionicons name="log-out-outline" size={16} color={COLORS.red} />
-                      <Text style={[styles.smallBtnText, { color: COLORS.red }]}>
-                        Desconectar
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.sectionSub}>
-                    Spotify usa su propia autenticación (incluso si entras con Google en Spotify). Conéctala para ver tus playlists, canciones guardadas y artistas favoritos.
-                  </Text>
-                  {spotifyError ? (
-                    <Text style={styles.errorText}>{spotifyError}</Text>
-                  ) : null}
-                  <SpotifySignInButton onMissingConfig={openDeveloperKeys} />
                 </>
               )}
             </View>

@@ -23,7 +23,7 @@ export interface Playlist {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type OnlinePlatform = 'youtube' | 'spotify';
+export type OnlinePlatform = 'youtube';
 
 export interface OnlineBookmark {
   id: string;
@@ -57,4 +57,4 @@ export interface LyricLine {
 
 export type SleepTimerMode = 'off' | 'minutes' | 'end_of_track';
 
-export type MainTab = 'library' | 'playlists' | 'youtube' | 'spotify';
+export type MainTab = 'library' | 'playlists' | 'youtube';
