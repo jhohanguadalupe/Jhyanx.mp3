@@ -211,6 +211,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
   const [isPlaylistSectionExpanded, setIsPlaylistSectionExpanded] = useState(false);
   const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
+  const [artistSearchError, setArtistSearchError] = useState<string | null>(null);
   const [busyInner, setBusyInner] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
@@ -233,6 +234,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [hasStartedPlayback, setHasStartedPlayback] = useState(false);
 
   const webIframeRef = useRef<any>(null);
+  const mainScrollRef = useRef<any>(null);
   const nativeWebViewRef = useRef<any>(null);
   const webAckRef = useRef(false);
   const webRegisterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -560,17 +562,47 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const handleArtistPress = async (artistName: string, fallbackUrl: string) => {
     recordYouTubeSeed(artistName);
+    if (Platform.OS === 'web') {
+      setActiveFilter('home');
+      setSelectedPlaylist(null);
+      setSearchQuery(artistName);
+      setSearchResults([]);
+      setArtistSearchError(null);
+    }
     setBusyInner(true);
     try {
       const token = await getValidGoogleAccessToken();
       if (!token) {
-        openExternalUrl(fallbackUrl);
+        if (Platform.OS === 'web') {
+          setArtistSearchError(
+            'Conecta tu cuenta de Google para mostrar la música de este artista dentro de la página.'
+          );
+          requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+        } else {
+          openExternalUrl(fallbackUrl);
+        }
         return;
       }
       const results = await searchYouTubeMusic(token, artistName, 16);
       setSearchResults(results);
-    } catch {
-      openExternalUrl(fallbackUrl);
+      if (Platform.OS === 'web' && results.length === 0) {
+        setArtistSearchError(`No encontramos canciones de ${artistName} en YouTube Music.`);
+      }
+      if (Platform.OS === 'web') {
+        requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+      }
+    } catch (error) {
+      if (Platform.OS === 'web') {
+        const message = error instanceof Error ? error.message : '';
+        setArtistSearchError(
+          message === 'SESSION_EXPIRED'
+            ? 'Tu sesión de Google expiró. Vuelve a conectarla para buscar canciones aquí.'
+            : 'No se pudieron cargar las canciones de este artista. Inténtalo de nuevo.'
+        );
+        requestAnimationFrame(() => mainScrollRef.current?.scrollTo({ y: 0, animated: true }));
+      } else {
+        openExternalUrl(fallbackUrl);
+      }
     } finally {
       setBusyInner(false);
     }
@@ -608,6 +640,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       return;
     }
     setBusyInner(true);
+    setArtistSearchError(null);
     recordYouTubeSeed(q);
     try {
       const token = await getValidGoogleAccessToken();
@@ -787,6 +820,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       </LinearGradient>
 
       <ScrollView
+        ref={mainScrollRef}
         style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, compact && styles.compactScrollContent]}
         showsVerticalScrollIndicator={false}
@@ -1022,10 +1056,18 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>Resultados en YouTube Music</Text>
-              <TouchableOpacity onPress={() => setSearchResults(null)}>
+              <TouchableOpacity
+                onPress={() => {
+                  setSearchResults(null);
+                  setArtistSearchError(null);
+                }}
+              >
                 <Text style={styles.linkAction}>Cerrar</Text>
               </TouchableOpacity>
             </View>
+            {artistSearchError ? (
+              <Text style={styles.artistSearchError}>{artistSearchError}</Text>
+            ) : null}
             {visibleSearchResults?.map((v, idx) => (
               <VideoTrackRow
                 key={v.id}
@@ -1187,7 +1229,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     <TouchableOpacity
                       key={sub.id}
                       style={styles.channelCard}
-                      onPress={() => handleArtistPress(sub.title, sub.url)}
+                      onPress={() => void handleArtistPress(sub.title, sub.url)}
                     >
                       {sub.thumbnailUrl ? (
                         <Image
@@ -1749,6 +1791,17 @@ const styles = StyleSheet.create({
   errorText: {
     color: COLORS.red,
     fontSize: 12.5,
+  },
+  artistSearchError: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+    lineHeight: 19,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.045)',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 12,
   },
   authButtons: {
     flexDirection: 'row',
