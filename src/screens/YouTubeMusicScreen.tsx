@@ -785,7 +785,17 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         showsVerticalScrollIndicator={false}
       >
         {activeMedia ? (
-          <View style={[styles.playerCard, compact && styles.compactPlayerCard]}>
+          <View
+            style={[
+              styles.playerCard,
+              compact && styles.compactPlayerCard,
+              !compact &&
+                Platform.OS === 'web' && {
+                  width: webVideoWidth + 24,
+                  alignSelf: 'center',
+                },
+            ]}
+          >
             <View style={styles.playerTop}>
               <View style={styles.playerMeta}>
                 <Text style={styles.playerTitle} numberOfLines={1}>
