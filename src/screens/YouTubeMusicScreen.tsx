@@ -386,7 +386,12 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
     // When the entire "Para ti" mix finishes, auto-remix and keep playing fresh songs
     if (ytQueueSourceRef.current === 'mix' && idx >= q.length - 1) {
-      const freshMix = await refreshYouTubeMix(q.map((item) => item.id));
+      let freshMix: YouTubeVideoItem[] = [];
+      try {
+        freshMix = await refreshYouTubeMix(q.map((item) => item.id));
+      } catch {
+        // Keep the current queue moving if refreshing recommendations fails.
+      }
       if (freshMix.length > 0) {
         const nextQueue = videosToMediaQueue(freshMix);
         const firstNew = { ...nextQueue[0], autoPlay: true };
@@ -436,7 +441,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   }, [pauseForExternalPlayback]);
 
   const handleVideoEnded = useCallback(() => {
-    if (!autoPlayNextRef.current) return;
+    // Web playback always advances, matching the local app queue behavior.
+    // Keep the existing opt-out behavior for the native app only.
+    if (Platform.OS !== 'web' && !autoPlayNextRef.current) return;
     const cur = activeMediaRef.current;
     if (!cur) return;
     const key = `${cur.id}-${playNonceRef.current}`;
@@ -520,9 +527,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             );
           }
         }
-        const isEnded =
-          (d && d.event === 'onStateChange' && d.info === 0) ||
-          (d && d.event === 'infoDelivery' && d.info && d.info.playerState === 0);
+        // infoDelivery can report playerState 0 while a new video is merely
+        // initializing. Only the actual ended state-change should advance.
+        const isEnded = d && d.event === 'onStateChange' && d.info === 0;
         const playerState =
           d && d.event === 'onStateChange'
             ? d.info
@@ -821,7 +828,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   </TouchableOpacity>
                 </View>
               ) : null}
-              {!compact ? <TouchableOpacity
+              {!compact && Platform.OS !== 'web' ? <TouchableOpacity
                 style={[styles.autoPillBtn, autoPlayNext && styles.autoPillBtnActive]}
                 onPress={() => setAutoPlayNext((prev) => !prev)}
               >
