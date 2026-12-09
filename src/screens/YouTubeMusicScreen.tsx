@@ -258,6 +258,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
   const hasDesktopQueue = isDesktopWeb && (
+    (!isArtistResultView && searchResults !== null) ||
     mobileWebMusicMode === 'artistMix' ||
     (mobileWebMusicMode === 'individual' &&
       (youtubeSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
@@ -1155,10 +1156,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     setIsArtistSortMenuOpen(false);
     setSelectedPlaylist(null);
     setSearchError(null);
+    setSearchResults([]);
     if (!googleAccessToken) {
-      setSearchResults([]);
       setSearchError('Conecta tu cuenta de Google para buscar canciones en YouTube Music.');
-      scrollToSearchResults();
+      if (!isDesktopWeb) scrollToSearchResults();
       return;
     }
     setBusyInner(true);
@@ -1186,7 +1187,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       );
     } finally {
       setBusyInner(false);
-      scrollToSearchResults();
+      if (!isDesktopWeb) scrollToSearchResults();
     }
   };
 
@@ -1377,6 +1378,9 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   onPress={() => {
                     setMobileWebMusicMode(mode);
                     setActiveFilter('home');
+                    setSearchResults(null);
+                    setSearchError(null);
+                    setIsArtistResultView(false);
                     if (mode === 'artistMix') {
                       if (selectedArtistIds.length === 0) {
                         setIsArtistMixPickerOpen(true);
@@ -1593,6 +1597,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             ) : null}
           </View>
           {isDesktopWeb && !compact && (
+            (!isArtistResultView && searchResults !== null) ||
             mobileWebMusicMode === 'artistMix' ||
             (mobileWebMusicMode === 'individual' &&
               (youtubeSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
@@ -1601,7 +1606,44 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               (youtubeRecommended.length > 0 || youtubeMixLoading))
           ) ? (
             <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 82, width: Math.min(windowWidth * 0.3, 420) }]}>
-              {mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0 && !isArtistMixPickerOpen ? (
+              {!isArtistResultView && searchResults !== null ? (
+                <>
+                  <View style={styles.desktopQueueHeader}>
+                    <View style={styles.desktopQueueHeading}>
+                      <Text style={styles.desktopQueueTitle}>Resultados de búsqueda</Text>
+                      <Text style={styles.desktopQueueSubtitle}>
+                        {searchResults.length} {searchResults.length === 1 ? 'canción' : 'canciones'}
+                      </Text>
+                    </View>
+                  </View>
+                  {busyInner && searchResults.length === 0 ? (
+                    <View style={styles.loadingRow}>
+                      <ActivityIndicator size="small" color={COLORS.cyan} />
+                      <Text style={styles.loadingText}>Buscando “{searchQuery.trim()}”…</Text>
+                    </View>
+                  ) : searchError ? (
+                    <Text style={styles.mobileWebEmptyText}>{searchError}</Text>
+                  ) : searchResults.length === 0 ? (
+                    <Text style={styles.mobileWebEmptyText}>No hay canciones para mostrar.</Text>
+                  ) : (
+                    <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
+                      {searchResults.map((video, index) => (
+                        <VideoTrackRow
+                          key={`desktop-search-${video.id}`}
+                          video={video}
+                          isActive={activeMedia.id === video.id}
+                          accentColor={accentColor}
+                          onPress={() => playFromQueue(
+                            videosToMediaQueue(searchResults),
+                            index,
+                            video.channelTitle
+                          )}
+                        />
+                      ))}
+                    </ScrollView>
+                  )}
+                </>
+              ) : mobileWebMusicMode === 'artistMix' && artistMixVideos.length > 0 && !isArtistMixPickerOpen ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
@@ -2193,7 +2235,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </View>
         ) : null}
 
-        {searchResults && !(isDesktopWeb && activeMedia && isArtistResultView) && !(isPhoneExperience && isArtistResultView) ? (
+        {searchResults && !(isDesktopWeb && !isArtistResultView) && !(isDesktopWeb && activeMedia && isArtistResultView) && !(isPhoneExperience && isArtistResultView) ? (
           <View ref={searchResultsSectionRef} style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>
