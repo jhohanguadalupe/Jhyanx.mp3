@@ -495,40 +495,24 @@ export async function fetchPersonalizedYouTubeMix(
   }
 
   const allSeeds = [...seedSet];
-  const maxPersonalizedSearches = options.broadenSearch ? 5 : 3;
-  const searchSeeds = shuffleArray(allSeeds).slice(0, maxPersonalizedSearches);
-  const searchQueries = searchSeeds.map((seed, idx) => {
-    if (!options.broadenSearch) {
-      return idx % 2 === 0 ? `${seed} official` : `${seed} feat`;
-    }
-    // Mix songs from the user's own listening/search seeds with discoveries
-    // from nearby artists, even when they follow only one or two channels.
-    return idx % 2 === 0
-      ? `${seed} official music`
-      : `${seed} similar artists music`;
-  });
-  if (options.broadenSearch && searchQueries.length < 4) {
-    const discoveryQueries = [
-      'popular latin pop reggaeton official songs',
-      'popular hip hop pop rock music official songs',
-      'popular latin urban music official songs',
-      'popular pop rock electronic music official songs',
-    ];
-    for (const query of shuffleArray(discoveryQueries)) {
-      if (searchQueries.length >= 4) break;
-      searchQueries.push(query);
-    }
-  }
-  if (!options.broadenSearch && searchQueries.length === 0) {
-    searchQueries.push('top latin urban pop hits');
-  }
-  const searchBucketsPromise = Promise.all(
-    searchQueries.map((query) =>
-      searchYouTubeMusic(accessToken, query, options.broadenSearch ? 20 : 15).catch(
-        () => []
-      )
-    )
-  );
+  // Keep recommendation generation to one search.list request. YouTube gives
+  // that endpoint a separate, small daily quota; multiple searches on every
+  // page load/remix can consume the same budget the visible search box needs.
+  const searchSeed = shuffleArray(allSeeds)[0];
+  const searchQuery = searchSeed
+    ? options.broadenSearch
+      ? `${searchSeed} official music`
+      : `${searchSeed} official`
+    : options.broadenSearch
+      ? 'popular latin music official songs'
+      : 'top latin urban pop hits';
+  const searchBucketsPromise = searchYouTubeMusic(
+    accessToken,
+    searchQuery,
+    50
+  )
+    .then((bucket) => [bucket])
+    .catch(() => [[] as YouTubeVideoItem[]]);
 
   const [artistBuckets, playlistBuckets, searchBuckets] = await Promise.all([
     artistBucketsPromise,

@@ -1180,11 +1180,15 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
       setSearchResults([]);
-      setSearchError(
-        message === 'SESSION_EXPIRED'
-          ? 'Tu sesión de Google expiró. Vuelve a conectarla e inténtalo de nuevo.'
-          : 'No se pudo completar la búsqueda. Revisa tu conexión e inténtalo de nuevo.'
-      );
+      if (message === 'SESSION_EXPIRED') {
+        setSearchError('Tu sesión de Google expiró. Vuelve a conectarla e inténtalo de nuevo.');
+      } else if (/quotaExceeded|dailyLimitExceeded|rateLimitExceeded/i.test(message)) {
+        setSearchError('YouTube alcanzó el límite diario de búsquedas. Ya reduje las consultas automáticas de recomendaciones para conservarlo para el buscador.');
+      } else if (/Error \d+ al consultar YouTube API/i.test(message)) {
+        setSearchError(message.replace(/^Error \d+ al consultar YouTube API:\s*/i, 'YouTube API: ').slice(0, 240));
+      } else {
+        setSearchError(message || 'No se pudo completar la búsqueda. Revisa tu conexión e inténtalo de nuevo.');
+      }
     } finally {
       setBusyInner(false);
       if (!isDesktopWeb) scrollToSearchResults();
