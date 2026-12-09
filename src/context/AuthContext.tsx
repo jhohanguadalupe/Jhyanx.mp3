@@ -33,6 +33,7 @@ const STORAGE_KEYS = {
   LEGACY_GOOGLE: '@pulsebeat/google_yt_auth_v1',
   GOOGLE_REFRESH_TOKEN: '@jhyanx/google_refresh_token_v1',
   APP_PREFS_PREFIX: '@jhyanx/app_prefs_',
+  YOUTUBE_TASTE_SEEDS_PREFIX: '@jhyanx/youtube_taste_seeds_',
 };
 
 export type AccentThemeId =
@@ -365,6 +366,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setYoutubePlaylists(pls);
         setYoutubeSubscriptions(subs);
 
+        // The YouTube Data API does not expose watch history. On the web,
+        // retain artists the user searched for or played inside this site so
+        // their taste mix can still personalize beyond followed channels.
+        if (Platform.OS === 'web') {
+          try {
+            const savedSeeds = await AsyncStorage.getItem(
+              `${STORAGE_KEYS.YOUTUBE_TASTE_SEEDS_PREFIX}${prof.id}`
+            );
+            youtubeExtraSeedsRef.current = savedSeeds
+              ? Array.from(
+                  new Set(
+                    (JSON.parse(savedSeeds) as string[])
+                      .filter((seed) => typeof seed === 'string' && seed.trim())
+                      .map((seed) => seed.trim())
+                  )
+                ).slice(0, 12)
+              : [];
+          } catch {
+            youtubeExtraSeedsRef.current = [];
+          }
+        }
+
         const base = {
           ...(configSnapshot || buildCurrentConfig()),
           googleTokenExpiresAt: configRef.current.googleTokenExpiresAt,
@@ -381,7 +404,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           likes,
           subs,
           pls,
-          youtubeExtraSeedsRef.current
+          youtubeExtraSeedsRef.current,
+          [],
+          { includeLikedTracks: Platform.OS === 'web', broadenSearch: Platform.OS === 'web' }
         )
           .then((mix) => {
             setYoutubeRecommended(mix);
@@ -579,7 +604,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           youtubeSubscriptions,
           youtubePlaylists,
           youtubeExtraSeedsRef.current,
-          combinedExcludes
+          combinedExcludes,
+          { includeLikedTracks: Platform.OS === 'web', broadenSearch: Platform.OS === 'web' }
         );
         if (mix.length > 0) {
           setYoutubeRecommended(mix);
@@ -603,11 +629,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     youtubeExtraSeedsRef.current = [
       clean,
       ...youtubeExtraSeedsRef.current.filter((s) => s.toLowerCase() !== clean.toLowerCase()),
-    ].slice(0, 6);
-  }, []);
+    ].slice(0, Platform.OS === 'web' ? 12 : 6);
+    if (Platform.OS === 'web' && googleProfile?.id) {
+      AsyncStorage.setItem(
+        `${STORAGE_KEYS.YOUTUBE_TASTE_SEEDS_PREFIX}${googleProfile.id}`,
+        JSON.stringify(youtubeExtraSeedsRef.current)
+      ).catch(() => {});
+    }
+  }, [googleProfile?.id]);
 
   const signOutGoogle = useCallback(async () => {
     googleRefreshTokenRef.current = null;
+    youtubeExtraSeedsRef.current = [];
+    recentMixIdsRef.current = [];
     if (Platform.OS !== 'web') {
       await SecureStore.deleteItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
     }

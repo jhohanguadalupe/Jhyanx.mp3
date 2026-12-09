@@ -2466,7 +2466,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     </Text>
                     <Text style={styles.sectionSubtitle}>
                       {youtubeRecommended.length > 0
-                        ? `${youtubeRecommended.length} canciones según tus artistas • Se remezcla al terminar`
+                        ? `${youtubeRecommended.length} canciones ${Platform.OS === 'web' ? 'según tus gustos' : 'según tus artistas'} • Se remezcla al terminar`
                         : 'Armando tu mix personalizado...'}
                     </Text>
                   </View>

@@ -436,7 +436,8 @@ export async function fetchPersonalizedYouTubeMix(
   subscriptions: YouTubeSubscriptionItem[],
   playlists: YouTubePlaylistItem[] = [],
   extraSeeds: string[] = [],
-  excludeVideoIds: string[] = []
+  excludeVideoIds: string[] = [],
+  options: { includeLikedTracks?: boolean; broadenSearch?: boolean } = {}
 ): Promise<YouTubeVideoItem[]> {
   const TARGET_SONGS = 44;
   const excludeSet = new Set(excludeVideoIds);
@@ -494,20 +495,40 @@ export async function fetchPersonalizedYouTubeMix(
   }
 
   const allSeeds = [...seedSet];
-  const searchSeeds = shuffleArray(allSeeds).slice(0, 3);
-  const searchBucketsPromise =
-    searchSeeds.length > 0
-      ? Promise.all(
-          searchSeeds.map((seed, idx) => {
-            const query = idx % 2 === 0 ? `${seed} official` : `${seed} feat`;
-            return searchYouTubeMusic(accessToken, query, 15).catch(() => []);
-          })
-        )
-      : Promise.resolve([
-          await searchYouTubeMusic(accessToken, 'top latin urban pop hits', 25).catch(
-            () => []
-          ),
-        ]);
+  const maxPersonalizedSearches = options.broadenSearch ? 5 : 3;
+  const searchSeeds = shuffleArray(allSeeds).slice(0, maxPersonalizedSearches);
+  const searchQueries = searchSeeds.map((seed, idx) => {
+    if (!options.broadenSearch) {
+      return idx % 2 === 0 ? `${seed} official` : `${seed} feat`;
+    }
+    // Mix songs from the user's own listening/search seeds with discoveries
+    // from nearby artists, even when they follow only one or two channels.
+    return idx % 2 === 0
+      ? `${seed} official music`
+      : `${seed} similar artists music`;
+  });
+  if (options.broadenSearch && searchQueries.length < 4) {
+    const discoveryQueries = [
+      'popular latin pop reggaeton official songs',
+      'popular hip hop pop rock music official songs',
+      'popular latin urban music official songs',
+      'popular pop rock electronic music official songs',
+    ];
+    for (const query of shuffleArray(discoveryQueries)) {
+      if (searchQueries.length >= 4) break;
+      searchQueries.push(query);
+    }
+  }
+  if (!options.broadenSearch && searchQueries.length === 0) {
+    searchQueries.push('top latin urban pop hits');
+  }
+  const searchBucketsPromise = Promise.all(
+    searchQueries.map((query) =>
+      searchYouTubeMusic(accessToken, query, options.broadenSearch ? 20 : 15).catch(
+        () => []
+      )
+    )
+  );
 
   const [artistBuckets, playlistBuckets, searchBuckets] = await Promise.all([
     artistBucketsPromise,
@@ -519,6 +540,9 @@ export async function fetchPersonalizedYouTubeMix(
     ...artistBuckets,
     ...searchBuckets,
     ...playlistBuckets,
+    ...(options.includeLikedTracks
+      ? [likedVideos.filter((video) => video.isMusic && video.categoryId === '10')]
+      : []),
   ].filter((b) => b.length > 0);
 
   const allCandidates = rawBuckets.flat();
