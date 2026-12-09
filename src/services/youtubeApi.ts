@@ -495,34 +495,15 @@ export async function fetchPersonalizedYouTubeMix(
   }
 
   const allSeeds = [...seedSet];
-  // Keep recommendation generation to one search.list request. YouTube gives
-  // that endpoint a separate, small daily quota; multiple searches on every
-  // page load/remix can consume the same budget the visible search box needs.
-  const searchSeed = shuffleArray(allSeeds)[0];
-  const searchQuery = searchSeed
-    ? options.broadenSearch
-      ? `${searchSeed} official music`
-      : `${searchSeed} official`
-    : options.broadenSearch
-      ? 'popular latin music official songs'
-      : 'top latin urban pop hits';
-  const searchBucketsPromise = searchYouTubeMusic(
-    accessToken,
-    searchQuery,
-    50
-  )
-    .then((bucket) => [bucket])
-    .catch(() => [[] as YouTubeVideoItem[]]);
-
-  const [artistBuckets, playlistBuckets, searchBuckets] = await Promise.all([
+  // Do not use search.list for automatic recommendations. It has a separate,
+  // limited daily quota that should remain available for the user's searches.
+  const [artistBuckets, playlistBuckets] = await Promise.all([
     artistBucketsPromise,
     playlistBucketsPromise,
-    searchBucketsPromise,
   ]);
 
   const rawBuckets = [
     ...artistBuckets,
-    ...searchBuckets,
     ...playlistBuckets,
     ...(options.includeLikedTracks
       ? [likedVideos.filter((video) => video.isMusic && video.categoryId === '10')]
