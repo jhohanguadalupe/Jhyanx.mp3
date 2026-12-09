@@ -244,6 +244,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [artistMixError, setArtistMixError] = useState<string | null>(null);
   const [mobileWebMusicMode, setMobileWebMusicMode] = useState<MobileWebMusicMode>('tastes');
   const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const searchResultsSectionRef = useRef<any>(null);
   const [artistSearchError, setArtistSearchError] = useState<string | null>(null);
   const [isArtistResultView, setIsArtistResultView] = useState(false);
   const [artistResultName, setArtistResultName] = useState('');
@@ -963,6 +965,26 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     });
   };
 
+  const scrollToSearchResults = () => {
+    requestAnimationFrame(() => {
+      if (Platform.OS === 'web') {
+        searchResultsSectionRef.current?.scrollIntoView?.({
+          behavior: 'smooth',
+          block: 'start',
+        });
+        return;
+      }
+      const scrollNode = findNodeHandle(mainScrollRef.current);
+      if (scrollNode) {
+        searchResultsSectionRef.current?.measureLayout?.(
+          scrollNode,
+          (_x: number, y: number) => mainScrollRef.current?.scrollTo({ y, animated: true }),
+          () => {}
+        );
+      }
+    });
+  };
+
   const handleArtistPress = async (artist: YouTubeSubscriptionItem) => {
     const artistName = artist.title;
     if (isPhoneExperience || isDesktopWeb) setMobileWebMusicMode('individual');
@@ -1123,6 +1145,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults(null);
+      setSearchError(null);
       setIsArtistResultView(false);
       return;
     }
@@ -1130,11 +1153,12 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     setArtistUploadsPlaylistId(null);
     setArtistNextPageToken(null);
     setIsArtistSortMenuOpen(false);
+    setSelectedPlaylist(null);
+    setSearchError(null);
     if (!googleAccessToken) {
-      Alert.alert(
-        'Inicia sesión con Google',
-        'Para buscar directamente en YouTube Music dentro de la app, inicia sesión con Google (o pega un enlace abajo).'
-      );
+      setSearchResults([]);
+      setSearchError('Conecta tu cuenta de Google para buscar canciones en YouTube Music.');
+      scrollToSearchResults();
       return;
     }
     setBusyInner(true);
@@ -1143,21 +1167,26 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     try {
       const token = await getValidGoogleAccessToken();
       if (!token) {
-        Alert.alert(
-          'Inicia sesión con Google',
-          'Vuelve a conectar Google para buscar en YouTube Music.'
-        );
+        setSearchResults([]);
+        setSearchError('Tu sesión de Google expiró. Vuelve a conectarla e inténtalo de nuevo.');
         return;
       }
       const results = await searchYouTubeMusic(token, q);
       setSearchResults(results);
+      if (results.length === 0) {
+        setSearchError(`No encontramos canciones para “${q}”. Prueba con otro título o artista.`);
+      }
     } catch (err) {
-      Alert.alert(
-        'Error al buscar',
-        err instanceof Error ? err.message : 'No se pudo completar la búsqueda.'
+      const message = err instanceof Error ? err.message : '';
+      setSearchResults([]);
+      setSearchError(
+        message === 'SESSION_EXPIRED'
+          ? 'Tu sesión de Google expiró. Vuelve a conectarla e inténtalo de nuevo.'
+          : 'No se pudo completar la búsqueda. Revisa tu conexión e inténtalo de nuevo.'
       );
     } finally {
       setBusyInner(false);
+      scrollToSearchResults();
     }
   };
 
@@ -1245,6 +1274,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 if (showSearchBar) {
                   setSearchQuery('');
                   setSearchResults(null);
+                  setSearchError(null);
                 }
               }}
             >
@@ -1305,6 +1335,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 onPress={() => {
                   setSelectedPlaylist(null);
                   setSearchResults(null);
+                  setSearchError(null);
                   setActiveFilter(chip.id);
                 }}
               >
@@ -2163,7 +2194,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         ) : null}
 
         {searchResults && !(isDesktopWeb && activeMedia && isArtistResultView) && !(isPhoneExperience && isArtistResultView) ? (
-          <View style={styles.section}>
+          <View ref={searchResultsSectionRef} style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>
                 {isArtistResultView
@@ -2173,6 +2204,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               <TouchableOpacity
                 onPress={() => {
                   setSearchResults(null);
+                  setSearchError(null);
                   setArtistSearchError(null);
                   setIsArtistResultView(false);
                   setArtistUploadsPlaylistId(null);
@@ -2249,6 +2281,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             ) : null}
             {artistSearchError ? (
               <Text style={styles.artistSearchError}>{artistSearchError}</Text>
+            ) : null}
+            {searchError ? (
+              <Text style={styles.artistSearchError}>{searchError}</Text>
+            ) : searchResults.length === 0 ? (
+              <Text style={styles.mobileWebEmptyText}>No hay resultados para mostrar.</Text>
             ) : null}
             {visibleSearchResults?.map((v, idx) => (
               <VideoTrackRow

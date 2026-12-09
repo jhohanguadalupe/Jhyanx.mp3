@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.pulsebeat.personalplayer",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/android-icon-foreground.png",
