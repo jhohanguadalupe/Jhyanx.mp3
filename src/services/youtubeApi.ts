@@ -44,7 +44,7 @@ export interface YouTubeArtistMusicPage {
 }
 
 const NON_MUSIC_CHANNEL_NAME_RE =
-  /\b(tv|plus|gaming|gameplay|anime|manga|vlog|shorts|sketch|comedy|podcast|news|asmr|react|clips|lat hd|dross|dalto)\b/i;
+  /(?:enchufe\s*(?:plus|tv)|\b(tv|plus|gaming|gameplay|anime|manga|vlog|shorts|sketch|comedy|podcast|news|asmr|react|clips|lat hd|dross|dalto)\b)/i;
 
 const MUSIC_SUBGENRE_TOPIC_RE =
   /(?:_music|reggaeton|singing|musician|rhythm_and_blues|hip_hop|trap|rap|pop_music|latin_music|rock_music|electronic_music|jazz|folk_music|country_music|classical_music|music_of_latin_america)/i;
@@ -256,11 +256,19 @@ export async function fetchYouTubeArtistMusicPage(
 export async function fetchYouTubeSubscriptions(
   accessToken: string
 ): Promise<YouTubeSubscriptionItem[]> {
-  const data = await fetchJsonWithAuth(
-    'https://www.googleapis.com/youtube/v3/subscriptions?part=snippet&mine=true&maxResults=50',
-    accessToken
-  );
-  const items: any[] = data.items || [];
+  const items: any[] = [];
+  let pageToken: string | undefined;
+  do {
+    const params = new URLSearchParams({ part: 'snippet', mine: 'true', maxResults: '50' });
+    if (pageToken) params.set('pageToken', pageToken);
+    const data = await fetchJsonWithAuth(
+      `https://www.googleapis.com/youtube/v3/subscriptions?${params.toString()}`,
+      accessToken
+    );
+    items.push(...(data.items || []));
+    pageToken = data.nextPageToken || undefined;
+  } while (pageToken);
+
   const baseSubs: YouTubeSubscriptionItem[] = items.map((item) => {
     const channelId = item.snippet?.resourceId?.channelId || item.id;
     return {
@@ -274,29 +282,29 @@ export async function fetchYouTubeSubscriptions(
 
   if (baseSubs.length === 0) return baseSubs;
 
-  // Enrich with topicDetails + uploads playlist in one 1-unit batch call
+  // Enrich channel metadata in batches of 50, the YouTube API limit.
   try {
-    const idsParam = baseSubs
-      .slice(0, 50)
-      .map((s) => s.channelId)
-      .join(',');
-    const chData = await fetchJsonWithAuth(
-      `https://www.googleapis.com/youtube/v3/channels?part=topicDetails,contentDetails,snippet&id=${encodeURIComponent(idsParam)}`,
-      accessToken
-    );
     const chMap = new Map<
       string,
       { isMusicChannel: boolean; uploadsPlaylistId?: string }
     >();
-    for (const ch of chData.items || []) {
-      const topics: string[] = ch.topicDetails?.topicCategories || [];
-      const title: string = ch.snippet?.title || '';
-      const uploadsPlaylistId: string | undefined =
-        ch.contentDetails?.relatedPlaylists?.uploads;
-      chMap.set(ch.id, {
-        isMusicChannel: isMusicTopicSet(topics, title),
-        uploadsPlaylistId,
-      });
+    for (let offset = 0; offset < baseSubs.length; offset += 50) {
+      const batch = baseSubs.slice(offset, offset + 50);
+      const idsParam = batch.map((s) => s.channelId).join(',');
+      const chData = await fetchJsonWithAuth(
+        `https://www.googleapis.com/youtube/v3/channels?part=topicDetails,contentDetails,snippet&id=${encodeURIComponent(idsParam)}`,
+        accessToken
+      );
+      for (const ch of chData.items || []) {
+        const topics: string[] = ch.topicDetails?.topicCategories || [];
+        const title: string = ch.snippet?.title || '';
+        const uploadsPlaylistId: string | undefined =
+          ch.contentDetails?.relatedPlaylists?.uploads;
+        chMap.set(ch.id, {
+          isMusicChannel: isMusicTopicSet(topics, title),
+          uploadsPlaylistId,
+        });
+      }
     }
     return baseSubs.map((sub) => {
       const extra = chMap.get(sub.channelId);
@@ -309,6 +317,19 @@ export async function fetchYouTubeSubscriptions(
   } catch {
     return baseSubs;
   }
+}
+
+/** Returns true only for channels that YouTube classified as music channels. */
+export function isYouTubeMusicSubscription(
+  subscription: YouTubeSubscriptionItem
+): boolean {
+  const title = subscription.title || '';
+  if (NON_MUSIC_CHANNEL_NAME_RE.test(title)) return false;
+  if (subscription.isMusicChannel !== undefined) {
+    return subscription.isMusicChannel;
+  }
+  // Conservative fallback for the rare case channel enrichment failed.
+  return /(?:- Topic$|VEVO$|\b(?:music|musica|música|records|recordings)\b)/i.test(title);
 }
 
 export async function searchYouTubeMusic(
