@@ -203,7 +203,6 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     hiddenYouTubeChannelIds,
     hiddenYouTubeChannelsLoaded,
     setYouTubeChannelHidden,
-    setYouTubeChannelsHidden,
     youtubeLoading,
     youtubeMixLoading,
     youtubeError,
@@ -285,9 +284,6 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     if (!channelContextMenu) return;
     setYouTubeChannelHidden(channelContextMenu.id, true);
     setChannelContextMenu(null);
-  };
-  const restoreHiddenChannels = () => {
-    setYouTubeChannelsHidden(hiddenChannelIds, false);
   };
   const visibleChannelSubscriptions = subscribedChannels;
   const selectedMusicArtistIds = useMemo(
@@ -694,15 +690,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   ) : null;
 
   const youtubeArtistSection = (activeFilter === 'home' || activeFilter === 'channels') &&
-    (visibleChannelSubscriptions.length > 0 || (Platform.OS === 'web' && hiddenChannelIds.length > 0)) ? (
+    visibleChannelSubscriptions.length > 0 ? (
     <View style={styles.section}>
       <View style={styles.channelSectionHeader}>
         <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>Artistas que sigues</Text>
-        {hiddenChannelIds.length > 0 ? (
-          <TouchableOpacity onPress={restoreHiddenChannels} accessibilityRole="button">
-            <Text style={styles.linkAction}>Mostrar ocultos ({hiddenChannelIds.length})</Text>
-          </TouchableOpacity>
-        ) : null}
       </View>
       {visibleSubscriptions.length > 0 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.carouselRow}>
@@ -722,9 +713,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
           </TouchableOpacity>
         ))}
         </ScrollView>
-      ) : (
-        <Text style={styles.channelHiddenHint}>Ocultaste todos los canales de esta lista.</Text>
-      )}
+      ) : null}
       {renderMoreYoutubeItems('channels', visibleChannelSubscriptions.length, visibleSubscriptions.length)}
     </View>
   ) : null;
@@ -3413,11 +3402,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 10,
-  },
-  channelHiddenHint: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    paddingVertical: 8,
   },
   channelSectionHeader: {
     flexDirection: 'row',
