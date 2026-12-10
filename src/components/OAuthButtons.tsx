@@ -1,9 +1,10 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import * as Google from 'expo-auth-session/providers/google';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { COLORS } from '../theme/colors';
+import { signInWithNativeGoogle } from '../services/googleNativeAuth';
 
 function GoogleAuthInner({
   webClientId,
@@ -17,6 +18,7 @@ function GoogleAuthInner({
   compact?: boolean;
 }) {
   const { completeGoogleSignIn, setYoutubeError, redirectUriPreview } = useAuth();
+  const [nativeSigningIn, setNativeSigningIn] = useState(false);
 
   const [request, response, promptAsync] = Google.useAuthRequest({
     webClientId: webClientId || undefined,
@@ -34,6 +36,7 @@ function GoogleAuthInner({
   });
 
   useEffect(() => {
+    if (Platform.OS === 'android') return;
     if (!response) return;
     if (response.type === 'success') {
       const authentication = response.authentication;
@@ -52,22 +55,49 @@ function GoogleAuthInner({
         setYoutubeError('Google no devolvió un token de acceso válido.');
       }
     } else if (response.type === 'error') {
+      const providerError = response.params?.error;
       setYoutubeError(
-        response.error?.message ||
+        (providerError ? `Google rechazó la solicitud: ${providerError}` : null) ||
+          response.error?.message ||
           'Error al iniciar sesión con Google. Revisa tu Client ID y URI de redirección.'
       );
     }
   }, [completeGoogleSignIn, response, setYoutubeError]);
+
+  const handleSignIn = async () => {
+    if (Platform.OS === 'android') {
+      setNativeSigningIn(true);
+      try {
+        const token = await signInWithNativeGoogle(webClientId);
+        if (token) {
+          // Native Google sign-in keeps its account in Google Play Services;
+          // refresh access tokens silently instead of reopening a browser.
+          await completeGoogleSignIn(token, null, 3_500);
+        }
+      } catch (error) {
+        setYoutubeError(
+          error instanceof Error
+            ? `No se pudo iniciar sesión con Google: ${error.message}`
+            : 'No se pudo iniciar sesión con Google. Revisa los servicios de Google del teléfono.'
+        );
+      } finally {
+        setNativeSigningIn(false);
+      }
+      return;
+    }
+
+    await promptAsync();
+  };
 
   return (
     <TouchableOpacity
       style={[
         styles.googleBtn,
         compact && styles.compactBtn,
-        !request && { opacity: 0.6 },
+        (Platform.OS === 'android' ? nativeSigningIn : !request) && { opacity: 0.6 },
       ]}
-      disabled={!request}
-      onPress={() => promptAsync()}
+      disabled={Platform.OS === 'android' ? nativeSigningIn : !request}
+      onPress={handleSignIn}
     >
       <Ionicons name="logo-google" size={18} color="#030303" />
       <Text style={styles.googleBtnText}>{label}</Text>
@@ -84,7 +114,7 @@ export function GoogleSignInButton({
 }) {
   const { googleWebClientId, googleAndroidClientId } = useAuth();
   const hasPlatformId = Platform.select({
-    android: Boolean(googleAndroidClientId),
+    android: Boolean(googleWebClientId),
     web: Boolean(googleWebClientId),
     // This project does not currently have an iOS OAuth client ID.
     ios: false,

@@ -6,7 +6,8 @@
     "@expo/vector-icons": "^15.0.2",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-community/slider": "5.2.1",
-    "expo": "~58.1.1",
+    "@react-native-google-signin/google-signin": "^17.0.0",
+    "expo": "~58.1.2",
     "expo-asset": "~58.0.21",
     "expo-audio": "~58.0.12",
     "expo-auth-session": "~58.0.20",
@@ -15,10 +16,10 @@
     "expo-file-system": "~58.0.16",
     "expo-font": "~58.0.12",
     "expo-linear-gradient": "~58.0.4",
-    "expo-media-library": "~58.0.14",
-    "expo-secure-store": "~58.0.3",
+    "expo-media-library": "~58.0.15",
+    "expo-secure-store": "~58.0.4",
     "expo-splash-screen": "~58.0.15",
-    "expo-status-bar": "~58.0.5",
+    "expo-status-bar": "~58.0.6",
     "expo-web-browser": "~58.1.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -30,6 +31,8 @@
   "devDependencies": {
     "@react-native-tvos/config-tv": "^0.1.7",
     "@types/react": "~19.3.0",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~58.0.4",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -37,7 +40,8 @@
     "build:web": "expo export --platform web && node scripts/prepare-web-icon-fonts.js",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "lint": "expo lint"
   },
   "private": true
 }

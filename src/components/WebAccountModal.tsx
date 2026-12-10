@@ -20,9 +20,12 @@ export function WebAccountModal() {
     googleWebClientId,
     googleAccessToken,
     googleProfile,
+    youtubeSubscriptions,
+    hiddenYouTubeChannelIds,
     signOutGoogle,
     isAccountModalOpen,
     closeAccountModal,
+    openFollowedChannels,
     redirectUriPreview,
   } = useAuth();
   const [showOAuthDetails, setShowOAuthDetails] = useState(false);
@@ -101,6 +104,24 @@ export function WebAccountModal() {
                 </View>
               )}
             </View>
+
+            <TouchableOpacity
+              style={styles.detailsToggle}
+              onPress={openFollowedChannels}
+              accessibilityRole="button"
+              accessibilityLabel="Administrar artistas y canales que sigues"
+            >
+              <View style={styles.detailsIcon}>
+                <Ionicons name="people-outline" size={17} color={COLORS.cyan} />
+              </View>
+              <View style={styles.detailsCopy}>
+                <Text style={styles.detailsTitle}>Canales y artistas</Text>
+                <Text style={styles.detailsSubtitle}>
+                  {youtubeSubscriptions.length} seguidos • {hiddenYouTubeChannelIds.length} ocultos
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+            </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.detailsToggle}

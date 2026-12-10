@@ -200,6 +200,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     youtubeRecommended,
     youtubePlaylists,
     youtubeSubscriptions,
+    hiddenYouTubeChannelIds,
+    hiddenYouTubeChannelsLoaded,
+    setYouTubeChannelHidden,
+    setYouTubeChannelsHidden,
     youtubeLoading,
     youtubeMixLoading,
     youtubeError,
@@ -259,38 +263,15 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [busyInner, setBusyInner] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
-  const hiddenChannelsStorageKey = `pulsebeat.youtube.hiddenChannels.v1.${googleProfile?.id || 'guest'}`;
-  const [storedHiddenChannels, setStoredHiddenChannels] = useState<{ storageKey: string; ids: string[] } | null>(null);
   const [channelContextMenu, setChannelContextMenu] = useState<YouTubeSubscriptionItem | null>(null);
-  const hiddenChannelIds = storedHiddenChannels?.storageKey === hiddenChannelsStorageKey
-    ? storedHiddenChannels.ids
-    : [];
-  useEffect(() => {
-    let active = true;
-    AsyncStorage.getItem(hiddenChannelsStorageKey)
-      .then((raw) => {
-        if (!active) return;
-        let ids: string[] = [];
-        try {
-          const parsed = raw ? JSON.parse(raw) : [];
-          if (Array.isArray(parsed)) ids = parsed.filter((id): id is string => typeof id === 'string');
-        } catch {
-          ids = [];
-        }
-        setStoredHiddenChannels({ storageKey: hiddenChannelsStorageKey, ids });
-      })
-      .catch(() => {
-        if (active) setStoredHiddenChannels({ storageKey: hiddenChannelsStorageKey, ids: [] });
-      });
-    return () => { active = false; };
-  }, [hiddenChannelsStorageKey]);
+  const hiddenChannelIds = hiddenYouTubeChannelIds;
   const subscribedChannels = useMemo(() => {
-    if (Platform.OS !== 'web' || storedHiddenChannels?.storageKey !== hiddenChannelsStorageKey) {
+    if (!hiddenYouTubeChannelsLoaded) {
       return youtubeSubscriptions;
     }
     const hidden = new Set(hiddenChannelIds);
     return youtubeSubscriptions.filter((channel) => !hidden.has(channel.id));
-  }, [hiddenChannelIds, hiddenChannelsStorageKey, storedHiddenChannels?.storageKey, youtubeSubscriptions]);
+  }, [hiddenChannelIds, hiddenYouTubeChannelsLoaded, youtubeSubscriptions]);
   const musicSubscriptions = useMemo(
     () => subscribedChannels.filter(isYouTubeMusicSubscription),
     [subscribedChannels]
@@ -302,14 +283,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   };
   const hideChannelFromWeb = () => {
     if (!channelContextMenu) return;
-    const ids = [...new Set([...hiddenChannelIds, channelContextMenu.id])];
-    setStoredHiddenChannels({ storageKey: hiddenChannelsStorageKey, ids });
-    AsyncStorage.setItem(hiddenChannelsStorageKey, JSON.stringify(ids)).catch(() => {});
+    setYouTubeChannelHidden(channelContextMenu.id, true);
     setChannelContextMenu(null);
   };
   const restoreHiddenChannels = () => {
-    setStoredHiddenChannels({ storageKey: hiddenChannelsStorageKey, ids: [] });
-    AsyncStorage.setItem(hiddenChannelsStorageKey, JSON.stringify([])).catch(() => {});
+    setYouTubeChannelsHidden(hiddenChannelIds, false);
   };
   const visibleChannelSubscriptions = subscribedChannels;
   const selectedMusicArtistIds = useMemo(
@@ -719,8 +697,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     (visibleChannelSubscriptions.length > 0 || (Platform.OS === 'web' && hiddenChannelIds.length > 0)) ? (
     <View style={styles.section}>
       <View style={styles.channelSectionHeader}>
-        <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>Canales que sigues</Text>
-        {Platform.OS === 'web' && hiddenChannelIds.length > 0 ? (
+        <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>Artistas que sigues</Text>
+        {hiddenChannelIds.length > 0 ? (
           <TouchableOpacity onPress={restoreHiddenChannels} accessibilityRole="button">
             <Text style={styles.linkAction}>Mostrar ocultos ({hiddenChannelIds.length})</Text>
           </TouchableOpacity>
@@ -1953,7 +1931,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
-                      <Text style={styles.desktopQueueTitle}>Canales que sigues</Text>
+                      <Text style={styles.desktopQueueTitle}>Artistas que sigues</Text>
                       <Text style={styles.desktopQueueSubtitle}>
                         {visibleChannelSubscriptions.length} canales seguidos • Elige uno
                       </Text>
@@ -2599,7 +2577,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             {false && (activeFilter === 'home' || activeFilter === 'channels') &&
             musicSubscriptions.length > 0 ? (
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Tus artistas musicales</Text>
+                <Text style={styles.sectionTitle}>Artistas que sigues</Text>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}

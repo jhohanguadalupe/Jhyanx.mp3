@@ -24,6 +24,12 @@ import {
   type YouTubeSubscriptionItem,
   type YouTubeVideoItem,
 } from '../services/youtubeApi';
+import {
+  clearNativeGoogleAccessToken,
+  configureNativeGoogleSignIn,
+  refreshNativeGoogleAccessToken,
+  signOutNativeGoogle,
+} from '../services/googleNativeAuth';
 import { COLORS } from '../theme/colors';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -34,6 +40,9 @@ const STORAGE_KEYS = {
   GOOGLE_REFRESH_TOKEN: '@jhyanx/google_refresh_token_v1',
   APP_PREFS_PREFIX: '@jhyanx/app_prefs_',
   YOUTUBE_TASTE_SEEDS_PREFIX: '@jhyanx/youtube_taste_seeds_',
+  YOUTUBE_ACCOUNT_CACHE_PREFIX: '@jhyanx/youtube_account_cache_v1_',
+  YOUTUBE_MIX_CACHE_PREFIX: '@jhyanx/youtube_mix_cache_v1_',
+  HIDDEN_YOUTUBE_CHANNELS_PREFIX: 'pulsebeat.youtube.hiddenChannels.v1.',
 };
 
 export type AccentThemeId =
@@ -109,6 +118,10 @@ interface AuthContextValue {
   youtubeRecommended: YouTubeVideoItem[];
   youtubePlaylists: YouTubePlaylistItem[];
   youtubeSubscriptions: YouTubeSubscriptionItem[];
+  hiddenYouTubeChannelIds: string[];
+  hiddenYouTubeChannelsLoaded: boolean;
+  setYouTubeChannelHidden: (channelId: string, hidden: boolean) => void;
+  setYouTubeChannelsHidden: (channelIds: string[], hidden: boolean) => void;
   youtubeLoading: boolean;
   youtubeMixLoading: boolean;
   youtubeError: string | null;
@@ -140,6 +153,9 @@ interface AuthContextValue {
   isAccountModalOpen: boolean;
   openAccountModal: () => void;
   closeAccountModal: () => void;
+  isFollowedChannelsOpen: boolean;
+  openFollowedChannels: () => void;
+  closeFollowedChannels: () => void;
   redirectUriPreview: string;
 }
 
@@ -159,6 +175,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [youtubeRecommended, setYoutubeRecommended] = useState<YouTubeVideoItem[]>([]);
   const [youtubePlaylists, setYoutubePlaylists] = useState<YouTubePlaylistItem[]>([]);
   const [youtubeSubscriptions, setYoutubeSubscriptions] = useState<YouTubeSubscriptionItem[]>([]);
+  const hiddenYouTubeStorageKey = `${STORAGE_KEYS.HIDDEN_YOUTUBE_CHANNELS_PREFIX}${googleProfile?.id || 'guest'}`;
+  const [storedHiddenYouTubeChannels, setStoredHiddenYouTubeChannels] = useState<{
+    storageKey: string;
+    ids: string[];
+  } | null>(null);
+  const hiddenYouTubeChannelIds = storedHiddenYouTubeChannels?.storageKey === hiddenYouTubeStorageKey
+    ? storedHiddenYouTubeChannels.ids
+    : [];
+  const hiddenYouTubeChannelsLoaded = storedHiddenYouTubeChannels?.storageKey === hiddenYouTubeStorageKey;
+  const hiddenYouTubeChannelsRef = useRef<{ storageKey: string; ids: string[] } | null>(null);
   const [youtubeLoading, setYoutubeLoading] = useState(false);
   const [youtubeMixLoading, setYoutubeMixLoading] = useState(false);
   const [youtubeError, setYoutubeError] = useState<string | null>(null);
@@ -168,6 +194,55 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [appPrefs, setAppPrefs] = useState<AppPreferences>(DEFAULT_APP_PREFS);
   const [loopPhase, setLoopPhase] = useState(0);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [isFollowedChannelsOpen, setIsFollowedChannelsOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(hiddenYouTubeStorageKey)
+      .then((raw) => {
+        if (!active) return;
+        let ids: string[] = [];
+        try {
+          const parsed: unknown = raw ? JSON.parse(raw) : [];
+          if (Array.isArray(parsed)) {
+            ids = [...new Set(parsed.filter((id): id is string => typeof id === 'string'))];
+          }
+        } catch {
+          ids = [];
+        }
+        const loaded = { storageKey: hiddenYouTubeStorageKey, ids };
+        hiddenYouTubeChannelsRef.current = loaded;
+        setStoredHiddenYouTubeChannels(loaded);
+      })
+      .catch(() => {
+        if (active) {
+          const loaded = { storageKey: hiddenYouTubeStorageKey, ids: [] };
+          hiddenYouTubeChannelsRef.current = loaded;
+          setStoredHiddenYouTubeChannels(loaded);
+        }
+      });
+    return () => { active = false; };
+  }, [hiddenYouTubeStorageKey]);
+
+  const setYouTubeChannelsHidden = useCallback((channelIds: string[], hidden: boolean) => {
+    const currentIds = hiddenYouTubeChannelsRef.current?.storageKey === hiddenYouTubeStorageKey
+      ? hiddenYouTubeChannelsRef.current.ids
+      : storedHiddenYouTubeChannels?.storageKey === hiddenYouTubeStorageKey
+        ? storedHiddenYouTubeChannels.ids
+      : [];
+    const channelIdSet = new Set(channelIds);
+    const nextIds = hidden
+      ? [...new Set([...currentIds, ...channelIds])]
+      : currentIds.filter((id) => !channelIdSet.has(id));
+    const next = { storageKey: hiddenYouTubeStorageKey, ids: nextIds };
+    hiddenYouTubeChannelsRef.current = next;
+    setStoredHiddenYouTubeChannels(next);
+    AsyncStorage.setItem(hiddenYouTubeStorageKey, JSON.stringify(nextIds)).catch(() => {});
+  }, [hiddenYouTubeStorageKey, storedHiddenYouTubeChannels]);
+
+  const setYouTubeChannelHidden = useCallback((channelId: string, hidden: boolean) => {
+    setYouTubeChannelsHidden([channelId], hidden);
+  }, [setYouTubeChannelsHidden]);
 
   // Smooth, subtle color loop across all 8 signature colors when accentMode === 'loop'
   useEffect(() => {
@@ -202,6 +277,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     googleProfile,
     googleWebClientId,
   ]);
+
+  useEffect(() => {
+    if (Platform.OS === 'android') {
+      configureNativeGoogleSignIn(googleWebClientId);
+    }
+  }, [googleWebClientId]);
 
   const redirectUriPreview = useMemo(() => {
     if (Platform.OS === 'web') {
@@ -238,17 +319,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const snapshot = configRef.current;
       const currentToken = tokenOverride || snapshot.googleAccessToken;
       const refreshToken = googleRefreshTokenRef.current;
-      if (!refreshToken || Platform.OS === 'web') return currentToken || null;
+      if (Platform.OS === 'web') return currentToken || null;
 
       const expiresAt = snapshot.googleTokenExpiresAt || 0;
       if (!forceRefresh && currentToken && expiresAt - Date.now() > 60_000) {
         return currentToken;
       }
 
-      const clientId =
-        Platform.OS === 'android'
-          ? snapshot.googleAndroidClientId
-          : snapshot.googleWebClientId;
+      if (Platform.OS === 'android') {
+        const freshToken = await refreshNativeGoogleAccessToken(
+          snapshot.googleWebClientId
+        );
+        if (!freshToken) return currentToken || null;
+        const nextExpiresAt = Date.now() + 3_500 * 1000;
+        setGoogleAccessToken(freshToken);
+        await persistAuthConfig({
+          ...configRef.current,
+          googleAccessToken: freshToken,
+          googleTokenExpiresAt: nextExpiresAt,
+        });
+        return freshToken;
+      }
+
+      if (!refreshToken) return currentToken || null;
+
+      const clientId = snapshot.googleWebClientId;
       if (!clientId) return currentToken;
 
       try {
@@ -338,9 +433,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (
             !(err instanceof Error) ||
             err.message !== 'SESSION_EXPIRED' ||
-            !googleRefreshTokenRef.current
+            (!googleRefreshTokenRef.current && Platform.OS !== 'android')
           ) {
             throw err;
+          }
+          if (Platform.OS === 'android') {
+            await clearNativeGoogleAccessToken(activeToken);
           }
           activeToken = (await getFreshGoogleAccessToken(activeToken, true)) || activeToken;
           accountData = await fetchAccount(activeToken);
@@ -365,6 +463,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setYoutubeLikedVideos(likes);
         setYoutubePlaylists(pls);
         setYoutubeSubscriptions(subs);
+        AsyncStorage.setItem(
+          `${STORAGE_KEYS.YOUTUBE_ACCOUNT_CACHE_PREFIX}${prof.id}`,
+          JSON.stringify({ profile: prof, likedVideos: likes, playlists: pls, subscriptions: subs })
+        ).catch(() => {});
 
         // The YouTube Data API does not expose watch history. On the web,
         // retain artists the user searched for or played inside this site so
@@ -411,6 +513,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           .then((mix) => {
             setYoutubeRecommended(mix);
             recentMixIdsRef.current = mix.map((m) => m.id).slice(0, 80);
+            AsyncStorage.setItem(
+              `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${prof.id}`,
+              JSON.stringify(mix)
+            ).catch(() => {});
           })
           .catch(() => {})
           .finally(() => setYoutubeMixLoading(false));
@@ -464,8 +570,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (raw) {
           const parsed: StoredAuthConfig = JSON.parse(raw);
+          const savedWebClientId =
+            parsed.googleWebClientId || OAUTH_DEFAULTS.googleWebClientId;
+          if (Platform.OS === 'android') {
+            configureNativeGoogleSignIn(savedWebClientId);
+          }
           configRef.current = {
-            googleWebClientId: parsed.googleWebClientId || OAUTH_DEFAULTS.googleWebClientId,
+            googleWebClientId: savedWebClientId,
             googleAndroidClientId: parsed.googleAndroidClientId || OAUTH_DEFAULTS.googleAndroidClientId,
             googleAccessToken: parsed.googleAccessToken || null,
             googleTokenExpiresAt: parsed.googleTokenExpiresAt || null,
@@ -479,6 +590,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           );
           setGoogleAccessToken(parsed.googleAccessToken || null);
           setGoogleProfile(parsed.googleProfile || null);
+          if (parsed.googleProfile?.id) {
+            try {
+              const cachedRaw = await AsyncStorage.getItem(
+                `${STORAGE_KEYS.YOUTUBE_ACCOUNT_CACHE_PREFIX}${parsed.googleProfile.id}`
+              );
+              if (!mounted) return;
+              if (cachedRaw) {
+                const cached = JSON.parse(cachedRaw) as {
+                  profile?: GoogleUserProfile;
+                  likedVideos?: YouTubeVideoItem[];
+                  playlists?: YouTubePlaylistItem[];
+                  subscriptions?: YouTubeSubscriptionItem[];
+                };
+                setGoogleProfile(cached.profile || parsed.googleProfile);
+                if (Array.isArray(cached.likedVideos)) setYoutubeLikedVideos(cached.likedVideos);
+                if (Array.isArray(cached.playlists)) setYoutubePlaylists(cached.playlists);
+                if (Array.isArray(cached.subscriptions)) setYoutubeSubscriptions(cached.subscriptions);
+                const cachedMixRaw = await AsyncStorage.getItem(
+                  `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${parsed.googleProfile.id}`
+                );
+                if (!mounted) return;
+                if (cachedMixRaw) {
+                  const cachedMix: unknown = JSON.parse(cachedMixRaw);
+                  if (Array.isArray(cachedMix)) setYoutubeRecommended(cachedMix as YouTubeVideoItem[]);
+                }
+              }
+            } catch {
+              // Ignore an invalid cache and load current data from YouTube below.
+            }
+          }
           const savedGoogleToken =
             parsed.googleAccessToken || (await getFreshGoogleAccessToken(null));
           if (savedGoogleToken) {
@@ -612,6 +753,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           recentMixIdsRef.current = Array.from(
             new Set([...mix.map((m) => m.id), ...recentMixIdsRef.current])
           ).slice(0, 90);
+          if (googleProfile?.id) {
+            AsyncStorage.setItem(
+              `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${googleProfile.id}`,
+              JSON.stringify(mix)
+            ).catch(() => {});
+          }
         }
         return mix;
       } catch {
@@ -620,7 +767,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setYoutubeMixLoading(false);
       }
     },
-    [getFreshGoogleAccessToken, googleAccessToken, youtubeLikedVideos, youtubePlaylists, youtubeSubscriptions]
+    [getFreshGoogleAccessToken, googleAccessToken, googleProfile?.id, youtubeLikedVideos, youtubePlaylists, youtubeSubscriptions]
   );
 
   const recordYouTubeSeed = useCallback((seed: string) => {
@@ -644,6 +791,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     recentMixIdsRef.current = [];
     if (Platform.OS !== 'web') {
       await SecureStore.deleteItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
+    }
+    if (Platform.OS === 'android') {
+      await signOutNativeGoogle();
     }
     setGoogleAccessToken(null);
     setGoogleProfile(null);
@@ -721,6 +871,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     youtubeRecommended,
     youtubePlaylists,
     youtubeSubscriptions,
+    hiddenYouTubeChannelIds,
+    hiddenYouTubeChannelsLoaded,
+    setYouTubeChannelHidden,
+    setYouTubeChannelsHidden,
     youtubeLoading,
     youtubeMixLoading,
     youtubeError,
@@ -743,6 +897,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isAccountModalOpen,
     openAccountModal: () => setIsAccountModalOpen(true),
     closeAccountModal: () => setIsAccountModalOpen(false),
+    isFollowedChannelsOpen,
+    openFollowedChannels: () => setIsFollowedChannelsOpen(true),
+    closeFollowedChannels: () => setIsFollowedChannelsOpen(false),
     redirectUriPreview,
   };
 

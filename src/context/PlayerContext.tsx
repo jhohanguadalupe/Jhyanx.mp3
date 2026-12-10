@@ -50,6 +50,7 @@ const STORAGE_KEYS = {
   EQUALIZER: '@pulsebeat/equalizer_v1',
   ONLINE_BOOKMARKS: '@pulsebeat/online_bookmarks_v1',
   RECENT_IDS: '@pulsebeat/recent_ids_v1',
+  DEVICE_TRACKS: '@pulsebeat/device_tracks_cache_v1',
 };
 
 const DEFAULT_BOOKMARKS: OnlineBookmark[] = [
@@ -182,11 +183,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     bands: [0, 0, 0, 0, 0],
   });
   const [onlineBookmarks, setOnlineBookmarks] = useState<OnlineBookmark[]>(DEFAULT_BOOKMARKS);
+  const [storageReady, setStorageReady] = useState(false);
 
   const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
   const [sleepSecondsLeft, setSleepSecondsLeft] = useState<number>(0);
 
   const isStorageLoadedRef = useRef(false);
+  const deviceLibraryScanSucceededRef = useRef(false);
   const finishHandledRef = useRef(false);
   const finishedTrackKeyRef = useRef<string | null>(null);
   const attemptedMetadataIdsRef = useRef<Set<string>>(new Set());
@@ -204,6 +207,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const resolveTrackUri = useCallback(async (track: Track) => {
     const cachedUri = resolvedTrackUrisRef.current.get(track.id);
     if (cachedUri) return cachedUri;
+
+    // MediaLibrary already provides a playable content:// URI for each audio
+    // asset. Use it directly so tapping a local song does not wait for another
+    // native asset lookup (which can take several seconds on slower phones).
+    if (/^(content|file|https?):\/\//i.test(track.uri)) {
+      resolvedTrackUrisRef.current.set(track.id, track.uri);
+      return track.uri;
+    }
 
     const pending = resolvingTrackUrisRef.current.get(track.id);
     if (pending) return pending;
@@ -330,6 +341,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           rawEq,
           rawBookmarks,
           rawRecents,
+          rawDeviceTracks,
         ] = await Promise.all([
           AsyncStorage.getItem(STORAGE_KEYS.IMPORTED_TRACKS),
           AsyncStorage.getItem(STORAGE_KEYS.PLAYLISTS),
@@ -338,17 +350,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           AsyncStorage.getItem(STORAGE_KEYS.EQUALIZER),
           AsyncStorage.getItem(STORAGE_KEYS.ONLINE_BOOKMARKS),
           AsyncStorage.getItem(STORAGE_KEYS.RECENT_IDS),
+          AsyncStorage.getItem(STORAGE_KEYS.DEVICE_TRACKS),
         ]);
 
         if (!mounted) return;
         if (rawImported) {
           const parsed: Track[] = JSON.parse(rawImported);
           setImportedTracks(parsed);
-          setTimeout(() => {
-            if (mounted) {
-              enrichTracksMetadata(parsed.slice(0, 120));
-            }
-          }, 350);
         }
         if (rawPlaylists) setPlaylists(JSON.parse(rawPlaylists));
         if (rawFavorites) setFavoriteIds(JSON.parse(rawFavorites));
@@ -359,11 +367,27 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           setOnlineBookmarks(savedBookmarks.filter((bookmark) => bookmark.platform === 'youtube'));
         }
         if (rawRecents) setRecentIds(JSON.parse(rawRecents));
+        if (rawDeviceTracks && !deviceLibraryScanSucceededRef.current) {
+          const cachedTracks: unknown = JSON.parse(rawDeviceTracks);
+          if (Array.isArray(cachedTracks)) {
+            const validTracks = cachedTracks.filter(
+              (track): track is Track =>
+                Boolean(track) &&
+                typeof track.id === 'string' &&
+                typeof track.uri === 'string' &&
+                typeof track.title === 'string' &&
+                typeof track.artist === 'string' &&
+                track.source === 'device'
+            );
+            setDeviceTracks(validTracks);
+          }
+        }
       } catch {
         // Ignore corrupted storage entries
       } finally {
         if (mounted) {
           isStorageLoadedRef.current = true;
+          setStorageReady(true);
         }
       }
     }
@@ -371,7 +395,19 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, [enrichTracksMetadata]);
+  }, []);
+
+  // Reuse the last indexed device library immediately on next launch. The
+  // permission-backed scan still refreshes it in the background, so new or
+  // removed songs are reflected without delaying the first render.
+  useEffect(() => {
+    if (!isStorageLoadedRef.current) return;
+    const timer = setTimeout(() => {
+      const serialized = JSON.stringify(deviceTracks);
+      void AsyncStorage.setItem(STORAGE_KEYS.DEVICE_TRACKS, serialized).catch(() => {});
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [deviceTracks, storageReady]);
 
   // Persist updates after initial load
   useEffect(() => {
@@ -379,39 +415,39 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     AsyncStorage.setItem(STORAGE_KEYS.IMPORTED_TRACKS, JSON.stringify(importedTracks)).catch(
       () => {}
     );
-  }, [importedTracks]);
+  }, [importedTracks, storageReady]);
 
   useEffect(() => {
     if (!isStorageLoadedRef.current) return;
     AsyncStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(playlists)).catch(() => {});
-  }, [playlists]);
+  }, [playlists, storageReady]);
 
   useEffect(() => {
     if (!isStorageLoadedRef.current) return;
     AsyncStorage.setItem(STORAGE_KEYS.FAVORITES, JSON.stringify(favoriteIds)).catch(() => {});
-  }, [favoriteIds]);
+  }, [favoriteIds, storageReady]);
 
   useEffect(() => {
     if (!isStorageLoadedRef.current) return;
     AsyncStorage.setItem(STORAGE_KEYS.LYRICS, JSON.stringify(lyricsMap)).catch(() => {});
-  }, [lyricsMap]);
+  }, [lyricsMap, storageReady]);
 
   useEffect(() => {
     if (!isStorageLoadedRef.current) return;
     AsyncStorage.setItem(STORAGE_KEYS.EQUALIZER, JSON.stringify(eqState)).catch(() => {});
-  }, [eqState]);
+  }, [eqState, storageReady]);
 
   useEffect(() => {
     if (!isStorageLoadedRef.current) return;
     AsyncStorage.setItem(STORAGE_KEYS.ONLINE_BOOKMARKS, JSON.stringify(onlineBookmarks)).catch(
       () => {}
     );
-  }, [onlineBookmarks]);
+  }, [onlineBookmarks, storageReady]);
 
   useEffect(() => {
     if (!isStorageLoadedRef.current) return;
     AsyncStorage.setItem(STORAGE_KEYS.RECENT_IDS, JSON.stringify(recentIds)).catch(() => {});
-  }, [recentIds]);
+  }, [recentIds, storageReady]);
 
   const scanDeviceAudio = useCallback(async (promptPermission = true) => {
     if (Platform.OS === 'web') {
@@ -488,6 +524,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           title,
           artist,
           album: 'Biblioteca del teléfono',
+          // On Android the MediaLibrary asset ID is already its content:// URI.
+          // Passing it straight to expo-audio avoids a second native lookup on tap.
           uri: item.id,
           mediaAssetId: item.id,
           duration: durationSeconds,
@@ -498,11 +536,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       });
 
       mapped.sort((a, b) => b.addedAt - a.addedAt);
+      deviceLibraryScanSucceededRef.current = true;
       setDeviceTracks(mapped);
-      // Keep the initial library scan lightweight. Resolving hundreds of media
-      // asset URIs in the background competes with playback and can overwhelm
-      // lower-end phones; URIs are resolved on demand when a track is played.
-      enrichTracksMetadata(mapped.slice(0, 120));
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       const isExpoGoManifestLimit =
@@ -523,7 +558,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsScanning(false);
     }
-  }, [enrichTracksMetadata]);
+  }, []);
 
   // Auto-prompt for audio permission on launch in native APK builds
   useEffect(() => {
@@ -653,14 +688,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
       if (added.length > 0) {
         setImportedTracks((prev) => [...added, ...prev]);
-        enrichTracksMetadata(added);
       }
 
       return { imported: added.length, totalFound: found.length, canceled: false };
     } finally {
       setIsScanning(false);
     }
-  }, [enrichTracksMetadata, importedTracks]);
+  }, [importedTracks]);
 
   const importAudioFiles = useCallback(async (): Promise<number> => {
     const result = await DocumentPicker.getDocumentAsync({
@@ -690,9 +724,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     });
 
     setImportedTracks((prev) => [...added, ...prev]);
-    enrichTracksMetadata(added);
     return added.length;
-  }, [enrichTracksMetadata]);
+  }, []);
 
   const addDirectAudioUrl = useCallback(
     async (url: string, title?: string, artist?: string): Promise<boolean> => {
@@ -823,11 +856,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
         player.play();
 
+        // Artwork/tag extraction can read up to 2 MB per file. Start it only
+        // after audio has begun and only for the selected song, never dozens
+        // of tracks during app startup or a folder import.
+        setTimeout(() => {
+          if (generation === trackStartGenerationRef.current) {
+            void enrichTracksMetadata([track]);
+          }
+        }, 700);
+
         setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 30));
 
         const nativeStartIndex = nativeQueueBaseIndexRef.current;
         const nextUnloadedIndex = nativeStartIndex + nativeQueueTrackCountRef.current;
-        const windowEnd = Math.min(tracks.length, nativeStartIndex + 60);
+        const windowEnd = Math.min(tracks.length, nativeStartIndex + 16);
         if (nextUnloadedIndex < windowEnd) {
           // Resolve and append a bounded look-ahead after audio has started.
           // Small batches and short yields keep weaker phones responsive.
@@ -863,7 +905,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         );
       }
     },
-    [player, playbackRate, repeatMode, resolveTrackUri, volume]
+    [enrichTracksMetadata, player, playbackRate, repeatMode, resolveTrackUri, volume]
   );
 
   // Keep the system media card in sync when queue navigation changes tracks.

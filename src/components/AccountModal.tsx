@@ -30,6 +30,8 @@ export function AccountModal() {
     googleProfile,
     youtubePlaylists,
     youtubeLikedVideos,
+    youtubeSubscriptions,
+    hiddenYouTubeChannelIds,
     youtubeError,
     saveOAuthClientIds,
     refreshYouTubePreferences,
@@ -43,6 +45,7 @@ export function AccountModal() {
 
     isAccountModalOpen,
     closeAccountModal,
+    openFollowedChannels,
     redirectUriPreview,
   } = useAuth();
 
@@ -304,6 +307,24 @@ export function AccountModal() {
                 </>
               )}
             </View>
+
+            <TouchableOpacity
+              style={styles.channelManageRow}
+              onPress={openFollowedChannels}
+              accessibilityRole="button"
+              accessibilityLabel="Administrar artistas y canales que sigues"
+            >
+              <View style={styles.channelManageIcon}>
+                <Ionicons name="people-outline" size={17} color={accentColor} />
+              </View>
+              <View style={styles.channelManageCopy}>
+                <Text style={styles.channelManageTitle}>Canales y artistas</Text>
+                <Text style={styles.channelManageSubtitle}>
+                  {youtubeSubscriptions.length} seguidos • {hiddenYouTubeChannelIds.length} ocultos
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+            </TouchableOpacity>
 
             {/* App Customization */}
             <View style={styles.sectionCard}>
@@ -583,6 +604,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  channelManageRow: {
+    minHeight: 58,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 12,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: 'rgba(255,255,255,0.035)',
+  },
+  channelManageIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    backgroundColor: COLORS.cyanSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  channelManageCopy: { flex: 1 },
+  channelManageTitle: { color: COLORS.text, fontWeight: '700', fontSize: 12 },
+  channelManageSubtitle: { color: COLORS.textMuted, fontSize: 10, marginTop: 3 },
   sectionTitle: {
     color: COLORS.text,
     fontSize: 15,

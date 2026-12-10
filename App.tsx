@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AccountModal } from './src/components/AccountModal';
+import { FollowedChannelsModal } from './src/components/FollowedChannelsModal';
 import { WebAccountModal } from './src/components/WebAccountModal';
 import { AppBackdrop } from './src/components/AppBackdrop';
 import { MiniPlayer } from './src/components/MiniPlayer';
@@ -107,6 +108,7 @@ function MainShell() {
       ) : null}
 
       {isWeb ? <WebAccountModal /> : <AccountModal />}
+      <FollowedChannelsModal />
     </SafeAreaView>
   );
 }

@@ -1,0 +1,282 @@
+import React, { useMemo } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Modal,
+  Platform,
+  SectionList,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../context/AuthContext';
+import type { YouTubeSubscriptionItem } from '../services/youtubeApi';
+import { COLORS } from '../theme/colors';
+
+interface ManagedChannel extends YouTubeSubscriptionItem {
+  hidden: boolean;
+}
+
+interface ChannelSection {
+  title: string;
+  data: ManagedChannel[];
+}
+
+export function FollowedChannelsModal() {
+  const {
+    accentColor,
+    googleAccessToken,
+    youtubeLoading,
+    youtubeSubscriptions,
+    hiddenYouTubeChannelIds,
+    hiddenYouTubeChannelsLoaded,
+    setYouTubeChannelHidden,
+    isFollowedChannelsOpen,
+    closeFollowedChannels,
+    closeAccountModal,
+  } = useAuth();
+
+  const sections = useMemo<ChannelSection[]>(() => {
+    const hiddenIds = new Set(hiddenYouTubeChannelIds);
+    const visible: ManagedChannel[] = [];
+    const hidden: ManagedChannel[] = [];
+    for (const channel of youtubeSubscriptions) {
+      const isHidden = hiddenIds.has(channel.id);
+      (isHidden ? hidden : visible).push({ ...channel, hidden: isHidden });
+    }
+    return [
+      { title: 'Artistas', data: visible },
+      { title: 'Canales ocultos', data: hidden },
+    ];
+  }, [hiddenYouTubeChannelIds, youtubeSubscriptions]);
+
+  const returnToMain = () => {
+    closeFollowedChannels();
+    closeAccountModal();
+  };
+
+  const renderItem = ({ item }: { item: ManagedChannel }) => (
+    <View style={styles.row}>
+      {item.thumbnailUrl ? (
+        <Image source={{ uri: item.thumbnailUrl }} style={styles.avatar} />
+      ) : (
+        <View style={[styles.avatar, styles.avatarFallback]}>
+          <Ionicons name="person" size={21} color={COLORS.textMuted} />
+        </View>
+      )}
+      <View style={styles.channelCopy}>
+        <Text style={styles.channelName} numberOfLines={1}>{item.title}</Text>
+        <Text style={styles.channelSubtitle} numberOfLines={1}>
+          {item.hidden ? 'Oculto de la pantalla principal' : 'Canal que sigues'}
+        </Text>
+      </View>
+      <TouchableOpacity
+        style={[
+          styles.visibilityButton,
+          item.hidden ? styles.restoreButton : styles.hideButton,
+          { borderColor: `${accentColor}55` },
+        ]}
+        onPress={() => setYouTubeChannelHidden(item.id, !item.hidden)}
+        accessibilityRole="button"
+        accessibilityLabel={item.hidden ? `Volver a mostrar ${item.title}` : `Ocultar ${item.title}`}
+        hasTVPreferredFocus={false}
+      >
+        <Ionicons
+          name={item.hidden ? 'eye-outline' : 'eye-off-outline'}
+          size={17}
+          color={item.hidden ? accentColor : COLORS.red}
+        />
+        <Text style={[styles.visibilityText, { color: item.hidden ? accentColor : COLORS.textSecondary }]}>
+          {item.hidden ? 'Mostrar' : 'Ocultar'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+
+  return (
+    <Modal
+      visible={isFollowedChannelsOpen}
+      transparent
+      animationType="fade"
+      onRequestClose={returnToMain}
+      statusBarTranslucent={Platform.OS === 'android'}
+    >
+      <View style={styles.backdrop}>
+        <View style={styles.panel}>
+          <View style={[styles.header, { borderBottomColor: `${accentColor}35` }]}>
+            <View style={styles.headerTitleLine}>
+              <Ionicons name="people" size={21} color={accentColor} />
+              <Text style={styles.title}>Canales y artistas</Text>
+            </View>
+            <Text style={styles.subtitle}>
+              Administra lo que aparece en la pantalla principal.
+            </Text>
+            <TouchableOpacity
+              style={[styles.backButton, { borderColor: `${accentColor}45` }]}
+              onPress={returnToMain}
+              accessibilityRole="button"
+              accessibilityLabel="Volver a la pantalla principal"
+              hasTVPreferredFocus
+            >
+              <Ionicons name="arrow-back" size={18} color={accentColor} />
+              <Text style={[styles.backButtonText, { color: accentColor }]}>Volver a la pantalla principal</Text>
+            </TouchableOpacity>
+          </View>
+
+          {youtubeLoading && youtubeSubscriptions.length === 0 ? (
+            <View style={styles.loadingState}>
+              <ActivityIndicator color={accentColor} />
+              <Text style={styles.emptyText}>Cargando todos los canales que sigues…</Text>
+            </View>
+          ) : !googleAccessToken ? (
+            <View style={styles.emptyState}>
+              <Ionicons name="logo-youtube" size={28} color={COLORS.textMuted} />
+              <Text style={styles.emptyTitle}>Conecta tu cuenta de Google</Text>
+              <Text style={styles.emptyText}>Inicia sesión para administrar todos tus artistas y canales de YouTube.</Text>
+            </View>
+          ) : !hiddenYouTubeChannelsLoaded ? (
+            <View style={styles.loadingState}>
+              <ActivityIndicator color={accentColor} />
+              <Text style={styles.emptyText}>Cargando tus preferencias…</Text>
+            </View>
+          ) : youtubeSubscriptions.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Ionicons name="people-outline" size={28} color={COLORS.textMuted} />
+              <Text style={styles.emptyTitle}>No sigues canales todavía</Text>
+              <Text style={styles.emptyText}>Al seguir canales en YouTube aparecerán aquí para que puedas organizarlos.</Text>
+            </View>
+          ) : (
+            <SectionList
+              sections={sections}
+              keyExtractor={(item) => item.id}
+              renderItem={renderItem}
+              stickySectionHeadersEnabled={false}
+              showsVerticalScrollIndicator
+              contentContainerStyle={styles.listContent}
+              renderSectionHeader={({ section }) => (
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionTitle, { color: accentColor }]}>{section.title}</Text>
+                  <Text style={styles.sectionCount}>{section.data.length}</Text>
+                </View>
+              )}
+              renderSectionFooter={({ section }) => section.data.length === 0 ? (
+                <Text style={styles.sectionEmpty}>
+                  {section.title === 'Artistas' ? 'No hay canales visibles.' : 'No hay canales ocultos.'}
+                </Text>
+              ) : <View style={styles.sectionSpacer} />}
+              initialNumToRender={12}
+              maxToRenderPerBatch={10}
+              windowSize={7}
+              removeClippedSubviews={Platform.OS !== 'web'}
+            />
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 12,
+    backgroundColor: 'rgba(2, 3, 10, 0.82)',
+  },
+  panel: {
+    width: '100%',
+    maxWidth: 760,
+    height: '92%',
+    maxHeight: 900,
+    overflow: 'hidden',
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: 'rgba(168,85,247,0.35)',
+    backgroundColor: '#0B0D17',
+    elevation: 20,
+  },
+  header: {
+    paddingHorizontal: 18,
+    paddingTop: 15,
+    paddingBottom: 13,
+    borderBottomWidth: 1,
+    backgroundColor: 'rgba(18, 21, 35, 0.96)',
+  },
+  headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  title: { color: COLORS.text, fontSize: 20, fontWeight: '900' },
+  subtitle: { color: COLORS.textMuted, fontSize: 12, marginTop: 5 },
+  backButton: {
+    minHeight: 40,
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    paddingHorizontal: 12,
+    borderRadius: 13,
+    borderWidth: 1,
+    backgroundColor: 'rgba(255,255,255,0.035)',
+  },
+  backButtonText: { fontSize: 12, fontWeight: '800' },
+  listContent: { paddingHorizontal: 14, paddingBottom: 20 },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 17,
+    paddingBottom: 8,
+  },
+  sectionTitle: { fontSize: 15, fontWeight: '900' },
+  sectionCount: {
+    minWidth: 22,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 10,
+    overflow: 'hidden',
+    color: COLORS.textSecondary,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    textAlign: 'center',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  sectionSpacer: { height: 8 },
+  sectionEmpty: { color: COLORS.textMuted, fontSize: 12, paddingVertical: 8 },
+  row: {
+    minHeight: 66,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 7,
+    padding: 8,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.035)',
+  },
+  avatar: { width: 46, height: 46, borderRadius: 23, backgroundColor: COLORS.surface },
+  avatarFallback: { alignItems: 'center', justifyContent: 'center' },
+  channelCopy: { flex: 1, minWidth: 0 },
+  channelName: { color: COLORS.text, fontSize: 13, fontWeight: '800' },
+  channelSubtitle: { color: COLORS.textMuted, fontSize: 10.5, marginTop: 3 },
+  visibilityButton: {
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    backgroundColor: 'rgba(255,255,255,0.035)',
+  },
+  hideButton: { borderColor: 'rgba(255,59,92,0.30)' },
+  restoreButton: { borderColor: 'rgba(168,85,247,0.32)' },
+  visibilityText: { fontSize: 11, fontWeight: '800' },
+  loadingState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },
+  emptyTitle: { color: COLORS.text, fontSize: 15, fontWeight: '800', textAlign: 'center' },
+  emptyText: { color: COLORS.textMuted, fontSize: 12, lineHeight: 18, textAlign: 'center' },
+});
