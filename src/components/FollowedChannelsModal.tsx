@@ -32,7 +32,10 @@ export function FollowedChannelsModal() {
     youtubeSubscriptions,
     hiddenYouTubeChannelIds,
     hiddenYouTubeChannelsLoaded,
+    youtubeChannelOrderIds,
+    youtubeChannelOrderLoaded,
     setYouTubeChannelHidden,
+    setYouTubeChannelOrder,
     isFollowedChannelsOpen,
     closeFollowedChannels,
     closeAccountModal,
@@ -42,7 +45,21 @@ export function FollowedChannelsModal() {
     const hiddenIds = new Set(hiddenYouTubeChannelIds);
     const visible: ManagedChannel[] = [];
     const hidden: ManagedChannel[] = [];
-    for (const channel of youtubeSubscriptions) {
+    const order = new Map(youtubeChannelOrderIds.map((id, index) => [id, index]));
+    const orderedChannels = youtubeChannelOrderLoaded
+      ? youtubeSubscriptions
+        .map((channel, originalIndex) => ({ channel, originalIndex }))
+        .sort((a, b) => {
+          const aRank = order.get(a.channel.id);
+          const bRank = order.get(b.channel.id);
+          if (aRank === undefined && bRank === undefined) return a.originalIndex - b.originalIndex;
+          if (aRank === undefined) return 1;
+          if (bRank === undefined) return -1;
+          return aRank - bRank;
+        })
+        .map(({ channel }) => channel)
+      : youtubeSubscriptions;
+    for (const channel of orderedChannels) {
       const isHidden = hiddenIds.has(channel.id);
       (isHidden ? hidden : visible).push({ ...channel, hidden: isHidden });
     }
@@ -50,14 +67,23 @@ export function FollowedChannelsModal() {
       { title: 'Artistas', data: visible },
       { title: 'Canales ocultos', data: hidden },
     ];
-  }, [hiddenYouTubeChannelIds, youtubeSubscriptions]);
+  }, [hiddenYouTubeChannelIds, youtubeChannelOrderIds, youtubeChannelOrderLoaded, youtubeSubscriptions]);
+
+  const moveVisibleChannel = (index: number, direction: -1 | 1) => {
+    const visibleIds = sections[0].data.map((channel) => channel.id);
+    const nextIndex = index + direction;
+    if (nextIndex < 0 || nextIndex >= visibleIds.length) return;
+    [visibleIds[index], visibleIds[nextIndex]] = [visibleIds[nextIndex], visibleIds[index]];
+    const hiddenIds = sections[1].data.map((channel) => channel.id);
+    setYouTubeChannelOrder([...visibleIds, ...hiddenIds]);
+  };
 
   const returnToMain = () => {
     closeFollowedChannels();
     closeAccountModal();
   };
 
-  const renderItem = ({ item }: { item: ManagedChannel }) => (
+  const renderItem = ({ item, index, section }: { item: ManagedChannel; index: number; section: ChannelSection }) => (
     <View style={styles.row}>
       {item.thumbnailUrl ? (
         <Image source={{ uri: item.thumbnailUrl }} style={styles.avatar} />
@@ -72,6 +98,28 @@ export function FollowedChannelsModal() {
           {item.hidden ? 'Oculto de la pantalla principal' : 'Canal que sigues'}
         </Text>
       </View>
+      {!item.hidden ? (
+        <View style={styles.orderActions}>
+          <TouchableOpacity
+            style={[styles.orderButton, index === 0 && styles.disabledAction]}
+            onPress={() => moveVisibleChannel(index, -1)}
+            disabled={index === 0 || !youtubeChannelOrderLoaded}
+            accessibilityRole="button"
+            accessibilityLabel={`Subir ${item.title}`}
+          >
+            <Ionicons name="chevron-up" size={17} color={index === 0 ? COLORS.textMuted : accentColor} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.orderButton, index === section.data.length - 1 && styles.disabledAction]}
+            onPress={() => moveVisibleChannel(index, 1)}
+            disabled={index === section.data.length - 1 || !youtubeChannelOrderLoaded}
+            accessibilityRole="button"
+            accessibilityLabel={`Bajar ${item.title}`}
+          >
+            <Ionicons name="chevron-down" size={17} color={index === section.data.length - 1 ? COLORS.textMuted : accentColor} />
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <TouchableOpacity
         style={[
           styles.visibilityButton,
@@ -136,7 +184,7 @@ export function FollowedChannelsModal() {
               <Text style={styles.emptyTitle}>Conecta tu cuenta de Google</Text>
               <Text style={styles.emptyText}>Inicia sesión para administrar todos tus artistas y canales de YouTube.</Text>
             </View>
-          ) : !hiddenYouTubeChannelsLoaded ? (
+          ) : !hiddenYouTubeChannelsLoaded || !youtubeChannelOrderLoaded ? (
             <View style={styles.loadingState}>
               <ActivityIndicator color={accentColor} />
               <Text style={styles.emptyText}>Cargando tus preferencias…</Text>
@@ -275,6 +323,16 @@ const styles = StyleSheet.create({
   hideButton: { borderColor: 'rgba(255,59,92,0.30)' },
   restoreButton: { borderColor: 'rgba(168,85,247,0.32)' },
   visibilityText: { fontSize: 11, fontWeight: '800' },
+  orderActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  orderButton: {
+    width: 27,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.045)',
+  },
+  disabledAction: { opacity: 0.42 },
   loadingState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },
   emptyTitle: { color: COLORS.text, fontSize: 15, fontWeight: '800', textAlign: 'center' },

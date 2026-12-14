@@ -49,6 +49,7 @@ const STORAGE_KEYS = {
   YOUTUBE_ACCOUNT_CACHE_PREFIX: '@jhyanx/youtube_account_cache_v1_',
   YOUTUBE_MIX_CACHE_PREFIX: '@jhyanx/youtube_mix_cache_v1_',
   HIDDEN_YOUTUBE_CHANNELS_PREFIX: 'pulsebeat.youtube.hiddenChannels.v1.',
+  YOUTUBE_CHANNEL_ORDER_PREFIX: 'pulsebeat.youtube.channelOrder.v1.',
 };
 
 export type AccentThemeId =
@@ -126,8 +127,11 @@ interface AuthContextValue {
   youtubeSubscriptions: YouTubeSubscriptionItem[];
   hiddenYouTubeChannelIds: string[];
   hiddenYouTubeChannelsLoaded: boolean;
+  youtubeChannelOrderIds: string[];
+  youtubeChannelOrderLoaded: boolean;
   setYouTubeChannelHidden: (channelId: string, hidden: boolean) => void;
   setYouTubeChannelsHidden: (channelIds: string[], hidden: boolean) => void;
+  setYouTubeChannelOrder: (channelIds: string[]) => void;
   youtubeLoading: boolean;
   youtubeMixLoading: boolean;
   youtubeError: string | null;
@@ -182,6 +186,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [youtubePlaylists, setYoutubePlaylists] = useState<YouTubePlaylistItem[]>([]);
   const [youtubeSubscriptions, setYoutubeSubscriptions] = useState<YouTubeSubscriptionItem[]>([]);
   const hiddenYouTubeStorageKey = `${STORAGE_KEYS.HIDDEN_YOUTUBE_CHANNELS_PREFIX}${googleProfile?.id || 'guest'}`;
+  const youtubeChannelOrderStorageKey = `${STORAGE_KEYS.YOUTUBE_CHANNEL_ORDER_PREFIX}${googleProfile?.id || 'guest'}`;
   const [storedHiddenYouTubeChannels, setStoredHiddenYouTubeChannels] = useState<{
     storageKey: string;
     ids: string[];
@@ -191,6 +196,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     : [];
   const hiddenYouTubeChannelsLoaded = storedHiddenYouTubeChannels?.storageKey === hiddenYouTubeStorageKey;
   const hiddenYouTubeChannelsRef = useRef<{ storageKey: string; ids: string[] } | null>(null);
+  const [storedYouTubeChannelOrder, setStoredYouTubeChannelOrder] = useState<{
+    storageKey: string;
+    ids: string[];
+  } | null>(null);
+  const youtubeChannelOrderIds = storedYouTubeChannelOrder?.storageKey === youtubeChannelOrderStorageKey
+    ? storedYouTubeChannelOrder.ids
+    : [];
+  const youtubeChannelOrderLoaded = storedYouTubeChannelOrder?.storageKey === youtubeChannelOrderStorageKey;
+  const youtubeChannelOrderRef = useRef<{ storageKey: string; ids: string[] } | null>(null);
   const [youtubeLoading, setYoutubeLoading] = useState(false);
   const [youtubeMixLoading, setYoutubeMixLoading] = useState(false);
   const [youtubeError, setYoutubeError] = useState<string | null>(null);
@@ -229,6 +243,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
     return () => { active = false; };
   }, [hiddenYouTubeStorageKey]);
+
+  useEffect(() => {
+    let active = true;
+    setStoredYouTubeChannelOrder(null);
+    AsyncStorage.getItem(youtubeChannelOrderStorageKey)
+      .then((raw) => {
+        if (!active) return;
+        let ids: string[] = [];
+        try {
+          const parsed: unknown = raw ? JSON.parse(raw) : [];
+          if (Array.isArray(parsed)) {
+            ids = [...new Set(parsed.filter((id): id is string => typeof id === 'string'))];
+          }
+        } catch {
+          ids = [];
+        }
+        const loaded = { storageKey: youtubeChannelOrderStorageKey, ids };
+        youtubeChannelOrderRef.current = loaded;
+        setStoredYouTubeChannelOrder(loaded);
+      })
+      .catch(() => {
+        if (active) {
+          const loaded = { storageKey: youtubeChannelOrderStorageKey, ids: [] };
+          youtubeChannelOrderRef.current = loaded;
+          setStoredYouTubeChannelOrder(loaded);
+        }
+      });
+    return () => { active = false; };
+  }, [youtubeChannelOrderStorageKey]);
+
+  const setYouTubeChannelOrder = useCallback((channelIds: string[]) => {
+    const nextIds = [...new Set(channelIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    const next = { storageKey: youtubeChannelOrderStorageKey, ids: nextIds };
+    youtubeChannelOrderRef.current = next;
+    setStoredYouTubeChannelOrder(next);
+    AsyncStorage.setItem(youtubeChannelOrderStorageKey, JSON.stringify(nextIds)).catch(() => {});
+  }, [youtubeChannelOrderStorageKey]);
 
   const setYouTubeChannelsHidden = useCallback((channelIds: string[], hidden: boolean) => {
     const currentIds = hiddenYouTubeChannelsRef.current?.storageKey === hiddenYouTubeStorageKey
@@ -951,8 +1002,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       youtubeSubscriptions,
       hiddenYouTubeChannelIds,
       hiddenYouTubeChannelsLoaded,
+      youtubeChannelOrderIds,
+      youtubeChannelOrderLoaded,
       setYouTubeChannelHidden,
       setYouTubeChannelsHidden,
+      setYouTubeChannelOrder,
       youtubeLoading,
       youtubeMixLoading,
       youtubeError,
@@ -994,6 +1048,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       googleWebClientId,
       hiddenYouTubeChannelIds,
       hiddenYouTubeChannelsLoaded,
+      youtubeChannelOrderIds,
+      youtubeChannelOrderLoaded,
       isAccountModalOpen,
       isFollowedChannelsOpen,
       openAccountModal,
@@ -1007,6 +1063,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setGoogleClientIds,
       setYouTubeChannelHidden,
       setYouTubeChannelsHidden,
+      setYouTubeChannelOrder,
       signOutGoogle,
       updateAppPrefs,
       youtubeError,

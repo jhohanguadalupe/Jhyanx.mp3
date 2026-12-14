@@ -202,6 +202,8 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     youtubeSubscriptions,
     hiddenYouTubeChannelIds,
     hiddenYouTubeChannelsLoaded,
+    youtubeChannelOrderIds,
+    youtubeChannelOrderLoaded,
     setYouTubeChannelHidden,
     youtubeLoading,
     youtubeMixLoading,
@@ -265,12 +267,24 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [channelContextMenu, setChannelContextMenu] = useState<YouTubeSubscriptionItem | null>(null);
   const hiddenChannelIds = hiddenYouTubeChannelIds;
   const subscribedChannels = useMemo(() => {
-    if (!hiddenYouTubeChannelsLoaded) {
-      return youtubeSubscriptions;
-    }
     const hidden = new Set(hiddenChannelIds);
-    return youtubeSubscriptions.filter((channel) => !hidden.has(channel.id));
-  }, [hiddenChannelIds, hiddenYouTubeChannelsLoaded, youtubeSubscriptions]);
+    const visible = hiddenYouTubeChannelsLoaded
+      ? youtubeSubscriptions.filter((channel) => !hidden.has(channel.id))
+      : youtubeSubscriptions;
+    if (!youtubeChannelOrderLoaded || youtubeChannelOrderIds.length === 0) return visible;
+    const order = new Map(youtubeChannelOrderIds.map((id, index) => [id, index]));
+    return visible
+      .map((channel, originalIndex) => ({ channel, originalIndex }))
+      .sort((a, b) => {
+        const aRank = order.get(a.channel.id);
+        const bRank = order.get(b.channel.id);
+        if (aRank === undefined && bRank === undefined) return a.originalIndex - b.originalIndex;
+        if (aRank === undefined) return 1;
+        if (bRank === undefined) return -1;
+        return aRank - bRank;
+      })
+      .map(({ channel }) => channel);
+  }, [hiddenChannelIds, hiddenYouTubeChannelsLoaded, youtubeChannelOrderIds, youtubeChannelOrderLoaded, youtubeSubscriptions]);
   const musicSubscriptions = useMemo(
     () => subscribedChannels.filter(isYouTubeMusicSubscription),
     [subscribedChannels]
@@ -369,7 +383,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         } catch {
           ids = [];
         }
-        setStoredArtistSelection({ storageKey: artistMixSelectionStorageKey, ids: ids.slice(0, 12) });
+        setStoredArtistSelection({ storageKey: artistMixSelectionStorageKey, ids });
       })
       .catch(() => {
         if (active) setStoredArtistSelection({ storageKey: artistMixSelectionStorageKey, ids: [] });
@@ -598,7 +612,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
             <View style={styles.artistMixPicker}>
               <Text style={styles.artistMixHint}>
                 {artistSelectionLoaded
-                  ? `Se muestran todos tus canales visibles. Elige hasta 12 para que la mezcla cargue rápido.`
+                  ? `Se muestran todos tus canales visibles. Elige los artistas que quieras incluir en la mezcla.`
                   : 'Cargando tu selección guardada…'}
               </Text>
               <ScrollView
@@ -608,7 +622,6 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               >
                 {artistMixSubscriptions.map((sub) => {
                   const selected = selectedMixArtistIds.includes(sub.id);
-                  const atLimit = selectedMixArtistIds.length >= 12;
                   return (
                     <TouchableOpacity
                       key={`artist-mix-${sub.id}`}
@@ -618,13 +631,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                         if (selected) {
                           updateSelectedArtistIds((current) => current.filter((id) => id !== sub.id));
                           setArtistMixError(null);
-                        } else if (!atLimit) {
-                          updateSelectedArtistIds((current) => current.includes(sub.id) || selectedMixArtistIds.length >= 12
+                        } else {
+                          updateSelectedArtistIds((current) => current.includes(sub.id)
                             ? current
                             : [...current.filter((id) => artistMixSubscriptions.some((channel) => channel.id === id)), sub.id]);
                           setArtistMixError(null);
-                        } else {
-                          setArtistMixError('Puedes elegir hasta 12 canales por mezcla.');
                         }
                       }}
                       accessibilityRole="checkbox"
@@ -753,8 +764,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
 
   const handleBuildArtistMix = async () => {
     const selectedChannels = artistMixSubscriptions
-      .filter((channel) => selectedMixArtistIds.includes(channel.id))
-      .slice(0, 12);
+      .filter((channel) => selectedMixArtistIds.includes(channel.id));
     if (selectedChannels.length === 0 || artistMixLoading) return;
     setArtistMixLoading(true);
     setArtistMixError(null);
@@ -764,22 +774,29 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         setArtistMixError('Vuelve a conectar Google para cargar las canciones de tus canales.');
         return;
       }
-      const channelQueues = await Promise.all(selectedChannels.map(async (channel) => {
-        if (channel.uploadsPlaylistId) {
-          try {
-            const page = await fetchYouTubeArtistMusicPage(token, channel.uploadsPlaylistId);
-            if (page.videos.length > 0) return page.videos;
-          } catch {
-            // Fall back to music search for channels whose upload list is unavailable.
+      const channelQueues: YouTubeVideoItem[][] = [];
+      // Fetch every selected channel without flooding MediaStore/API requests
+      // when a user follows a large number of creators.
+      for (let start = 0; start < selectedChannels.length; start += 4) {
+        const batch = selectedChannels.slice(start, start + 4);
+        const batchQueues = await Promise.all(batch.map(async (channel) => {
+          if (channel.uploadsPlaylistId) {
+            try {
+              const page = await fetchYouTubeArtistMusicPage(token, channel.uploadsPlaylistId);
+              if (page.videos.length > 0) return page.videos;
+            } catch {
+              // Fall back to music search for channels whose upload list is unavailable.
+            }
           }
-        }
-        try {
-          const candidates = await searchYouTubeMusic(token, channel.title, 20);
-          return await filterYouTubeMusicSongs(token, candidates, null);
-        } catch {
-          return [] as YouTubeVideoItem[];
-        }
-      }));
+          try {
+            const candidates = await searchYouTubeMusic(token, channel.title, 20);
+            return await filterYouTubeMusicSongs(token, candidates, null);
+          } catch {
+            return [] as YouTubeVideoItem[];
+          }
+        }));
+        channelQueues.push(...batchQueues);
+      }
       const unique = new Map<string, YouTubeVideoItem>();
       channelQueues.flat().forEach((video) => unique.set(video.id, video));
       const mixed = shuffleVideos(Array.from(unique.values()));
@@ -1771,7 +1788,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                     <View style={styles.desktopQueueHeading}>
                       <Text style={styles.desktopQueueTitle}>Elige artistas</Text>
                       <Text style={styles.desktopQueueSubtitle}>
-                        {selectedMixArtistIds.length}/12 artistas seleccionados
+                        {selectedMixArtistIds.length} artistas seleccionados
                       </Text>
                     </View>
                     {artistMixVideos.length > 0 ? (
@@ -1785,7 +1802,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   </View>
                   <Text style={styles.artistMixHint}>
                     {artistSelectionLoaded
-                      ? 'Se muestran todos tus canales visibles. Elige hasta 12 artistas para combinar sus canciones.'
+                      ? 'Se muestran todos tus canales visibles. Elige los artistas que quieras combinar.'
                       : 'Cargando tu selección guardada…'}
                   </Text>
                   <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
@@ -1793,7 +1810,6 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                       <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Cargando canales…</Text></View>
                     ) : artistMixSubscriptions.length > 0 ? artistMixSubscriptions.map((channel) => {
                       const selected = selectedMixArtistIds.includes(channel.id);
-                      const atLimit = selectedMixArtistIds.length >= 12;
                       return (
                         <TouchableOpacity
                           key={`desktop-artist-mix-${channel.id}`}
@@ -1803,13 +1819,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                             if (selected) {
                               updateSelectedArtistIds((current) => current.filter((id) => id !== channel.id));
                               setArtistMixError(null);
-                            } else if (!atLimit) {
-                              updateSelectedArtistIds((current) => current.includes(channel.id) || selectedMixArtistIds.length >= 12
+                            } else {
+                              updateSelectedArtistIds((current) => current.includes(channel.id)
                                 ? current
                                 : [...current.filter((id) => artistMixSubscriptions.some((item) => item.id === id)), channel.id]);
                               setArtistMixError(null);
-                            } else {
-                              setArtistMixError('Puedes elegir hasta 12 artistas por mezcla.');
                             }
                           }}
                           accessibilityRole="checkbox"
