@@ -44,5 +44,14 @@
     "web": "expo start --web",
     "lint": "expo lint"
   },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": [
+          "expo-audio"
+        ]
+      }
+    }
+  },
   "private": true
 }

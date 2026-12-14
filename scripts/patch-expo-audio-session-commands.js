@@ -550,7 +550,7 @@ const guardedPlaylistNavigation = `  override fun play() {
     if (ref.playbackState == Player.STATE_IDLE && ref.mediaItemCount > 0) {
       ref.prepare()
     }
-    super.play()
+    ref.play()
   }
 
   fun next() {
@@ -576,6 +576,13 @@ const guardedPlaylistNavigation = `  override fun play() {
     }
   }`;
 
+// Older installs emitted an ambiguous `super.play()` because AudioPlaylist
+// inherits the default through both BaseAudioPlayer and LockScreenPlayable.
+if (playlistSource.includes('override fun play()') && playlistSource.includes('super.play()')) {
+  playlistSource = playlistSource.replaceAll('super.play()', 'ref.play()');
+  fs.writeFileSync(playlistPath, playlistSource);
+}
+
 if (!playlistSource.includes('override fun play()')) {
   if (playlistSource.includes(unguardedPlaylistNavigation)) {
     playlistSource = playlistSource.replace(unguardedPlaylistNavigation, guardedPlaylistNavigation);
@@ -586,7 +593,7 @@ if (!playlistSource.includes('override fun play()')) {
     if (ref.playbackState == Player.STATE_IDLE && ref.mediaItemCount > 0) {
       ref.prepare()
     }
-    super.play()
+    ref.play()
   }
 
   fun next() {\n    // Check the concrete timeline bounds`
@@ -594,7 +601,7 @@ if (!playlistSource.includes('override fun play()')) {
   } else if (playlistSource.includes('  fun next() {\r\n    // Check the concrete timeline bounds')) {
     playlistSource = playlistSource.replace(
       '  fun next() {\r\n    // Check the concrete timeline bounds',
-      `  override fun play() {\r\n    if (ref.playbackState == Player.STATE_IDLE && ref.mediaItemCount > 0) {\r\n      ref.prepare()\r\n    }\r\n    super.play()\r\n  }\r\n\r\n  fun next() {\r\n    // Check the concrete timeline bounds`
+      `  override fun play() {\r\n    if (ref.playbackState == Player.STATE_IDLE && ref.mediaItemCount > 0) {\r\n      ref.prepare()\r\n    }\r\n    ref.play()\r\n  }\r\n\r\n  fun next() {\r\n    // Check the concrete timeline bounds`
     );
   } else {
     throw new Error('expo-audio playlist navigation changed; review and update the guarded navigation patch.');
