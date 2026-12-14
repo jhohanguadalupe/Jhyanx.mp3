@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { COLORS } from '../theme/colors';
 import { signInWithNativeGoogle } from '../services/googleNativeAuth';
+import { beginGoogleWebSignIn } from '../services/googleWebAuth';
 
 function GoogleAuthInner({
   webClientId,
@@ -23,7 +24,9 @@ function GoogleAuthInner({
   const [request, response, promptAsync] = Google.useAuthRequest({
     webClientId: webClientId || undefined,
     androidClientId: androidClientId || undefined,
-    redirectUri: Platform.OS === 'web' ? redirectUriPreview : undefined,
+    redirectUri: Platform.OS === 'web'
+      ? (typeof window !== 'undefined' ? window.location.origin : undefined)
+      : redirectUriPreview,
     scopes: [
       'openid',
       'profile',
@@ -65,6 +68,19 @@ function GoogleAuthInner({
   }, [completeGoogleSignIn, response, setYoutubeError]);
 
   const handleSignIn = async () => {
+    if (Platform.OS === 'web') {
+      try {
+        const usingPersistentSession = await beginGoogleWebSignIn(webClientId);
+        if (!usingPersistentSession) await promptAsync();
+      } catch (error) {
+        setYoutubeError(
+          error instanceof Error
+            ? error.message
+            : 'No se pudo abrir el inicio de sesión web de Google.'
+        );
+      }
+      return;
+    }
     if (Platform.OS === 'android') {
       setNativeSigningIn(true);
       try {

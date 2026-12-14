@@ -150,8 +150,9 @@ export function WebAccountModal() {
                   {redirectUriPreview}
                 </Text>
                 <Text style={styles.helpText}>
-                  Google Cloud → OAuth Client (Web): agrega esta dirección en las URI de
-                  redirección autorizadas y el dominio en los orígenes de JavaScript.
+                  Google Cloud → OAuth Client (Web): agrega esta URI en las URI de redirección
+                  autorizadas y agrega {redirectUriPreview.split('/api/')[0]} en los orígenes
+                  autorizados de JavaScript.
                 </Text>
                 {!googleWebClientId ? (
                   <Text style={styles.helpText}>Google todavía no tiene un Client ID web configurado.</Text>
@@ -162,8 +163,8 @@ export function WebAccountModal() {
             <View style={styles.privacyNote}>
               <Ionicons name="shield-checkmark-outline" size={17} color={COLORS.textMuted} />
               <Text style={styles.privacyText}>
-                Tu sesión de Google se guarda en este navegador y puede pedirte iniciar sesión de
-                nuevo cuando venza el acceso.
+                La web conserva una sesión segura para renovar el acceso de Google. Podría pedirte
+                autorizar de nuevo si revocas el permiso o Google lo invalida.
               </Text>
             </View>
 

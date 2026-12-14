@@ -29,7 +29,13 @@ import {
   refreshNativeGoogleAccessToken,
   signOutNativeGoogle,
 } from '../services/googleNativeAuth';
-import { requestSilentGoogleWebToken } from '../services/googleWebAuth';
+import {
+  clearGoogleWebSession,
+  consumeGoogleWebAuthRedirect,
+  googleWebAuthErrorMessage,
+  requestGoogleWebSessionToken,
+  requestSilentGoogleWebToken,
+} from '../services/googleWebAuth';
 import { COLORS } from '../theme/colors';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -287,7 +293,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const redirectUriPreview = useMemo(() => {
     if (Platform.OS === 'web') {
       return typeof window !== 'undefined'
-        ? window.location.origin
+        ? new URL('/api/auth/google/callback', window.location.origin).toString()
         : 'http://127.0.0.1:8081';
     }
     return AuthSession.makeRedirectUri({
@@ -330,12 +336,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (Platform.OS === 'web') {
-        if (!snapshot.googleWebClientId || !snapshot.googleProfile) return null;
+        if (!snapshot.googleWebClientId) return null;
         try {
-          const refreshed = await requestSilentGoogleWebToken(
-            snapshot.googleWebClientId,
-            snapshot.googleProfile.email
-          );
+          let refreshed = await requestGoogleWebSessionToken().catch(() => null);
+          if (!refreshed && snapshot.googleProfile) {
+            refreshed = await requestSilentGoogleWebToken(
+              snapshot.googleWebClientId,
+              snapshot.googleProfile.email
+            ).catch(() => null);
+          }
           if (!refreshed?.accessToken) return null;
           const nextExpiresAt = Date.now() + refreshed.expiresIn * 1000;
           setGoogleAccessToken(refreshed.accessToken);
@@ -582,6 +591,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let mounted = true;
     async function hydrate() {
       try {
+        const webAuthRedirect = Platform.OS === 'web'
+          ? consumeGoogleWebAuthRedirect()
+          : { status: 'none' as const };
+        if (webAuthRedirect.status === 'error') {
+          setYoutubeError(googleWebAuthErrorMessage(webAuthRedirect.error));
+        }
         if (Platform.OS !== 'web') {
           try {
             googleRefreshTokenRef.current = await SecureStore.getItemAsync(
@@ -646,8 +661,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               // Ignore an invalid cache and load current data from YouTube below.
             }
           }
-          const savedGoogleToken =
-            parsed.googleAccessToken || (await getFreshGoogleAccessToken(null));
+          const savedGoogleToken = Platform.OS === 'web'
+            ? await getFreshGoogleAccessToken(null, webAuthRedirect.status === 'success')
+            : parsed.googleAccessToken || (await getFreshGoogleAccessToken(null));
           if (savedGoogleToken) {
             setGoogleAccessToken(savedGoogleToken);
             loadYouTubeWithToken(savedGoogleToken, parsed);
@@ -671,7 +687,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Migrate from v1 YouTube-only storage if present
         const legacyRaw = await AsyncStorage.getItem(STORAGE_KEYS.LEGACY_GOOGLE);
         if (!mounted) return;
-        if (!legacyRaw) return;
+        if (!legacyRaw) {
+          if (Platform.OS === 'web') {
+            const token = await getFreshGoogleAccessToken(null, true);
+            if (token) {
+              await loadYouTubeWithToken(token);
+            } else if (webAuthRedirect.status === 'success') {
+              setYoutubeError('Google terminó el acceso, pero no se pudo renovar la sesión web. Revisa la configuración OAuth de Cloudflare.');
+            }
+          }
+          return;
+        }
         const legacy = JSON.parse(legacyRaw);
         const migrated: StoredAuthConfig = {
           googleWebClientId: legacy.webClientId || '',
@@ -685,8 +711,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setGoogleAndroidIdState(migrated.googleAndroidClientId);
         setGoogleAccessToken(migrated.googleAccessToken);
         setGoogleProfile(migrated.googleProfile);
-        if (migrated.googleAccessToken) {
-          loadYouTubeWithToken(migrated.googleAccessToken, migrated);
+        const migratedToken = Platform.OS === 'web'
+          ? await getFreshGoogleAccessToken(null, webAuthRedirect.status === 'success') || migrated.googleAccessToken
+          : migrated.googleAccessToken;
+        if (migratedToken) {
+          loadYouTubeWithToken(migratedToken, migrated);
         }
       } catch {
         // Ignore storage error
@@ -829,6 +858,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     googleRefreshTokenRef.current = null;
     youtubeExtraSeedsRef.current = [];
     recentMixIdsRef.current = [];
+    if (Platform.OS === 'web') {
+      await clearGoogleWebSession();
+    }
     if (Platform.OS !== 'web') {
       await SecureStore.deleteItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
     }
