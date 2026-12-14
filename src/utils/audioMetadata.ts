@@ -444,7 +444,10 @@ function hashString(input: string): string {
 
 let coverDirReady = false;
 function getCoverCacheDir(): Directory {
-  const dir = new Directory(Paths.cache, 'jhyanx_covers');
+  // Artwork URIs are saved with each track in AsyncStorage. Store the image
+  // beside persistent app data so Android's "clear cache" action cannot leave
+  // those saved URIs pointing at deleted files.
+  const dir = new Directory(Paths.document, 'jhyanx_covers');
   if (!coverDirReady) {
     try {
       dir.create({ idempotent: true, intermediates: true });
@@ -454,6 +457,16 @@ function getCoverCacheDir(): Directory {
     }
   }
   return dir;
+}
+
+export function isArtworkUriAvailable(uri?: string): boolean {
+  if (!uri) return false;
+  if (Platform.OS === 'web' || !/^file:\/\//i.test(uri)) return true;
+  try {
+    return new File(uri).exists;
+  } catch {
+    return false;
+  }
 }
 
 async function persistCoverImage(

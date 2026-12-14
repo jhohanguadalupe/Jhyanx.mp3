@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
+  ListRenderItemInfo,
   Modal,
   Platform,
   StyleSheet,
@@ -24,6 +25,18 @@ import { TrackRow } from '../components/TrackRow';
 type LibraryFilter = 'all' | 'favorites' | 'recent' | 'imported';
 type SortOrder = 'modified' | 'alpha';
 
+const trackKeyExtractor = (track: Track) => track.id;
+const TITLE_COLLATOR =
+  typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+    ? new Intl.Collator('es', { sensitivity: 'base' })
+    : null;
+
+function compareTrackTitles(a: Track, b: Track): number {
+  return TITLE_COLLATOR
+    ? TITLE_COLLATOR.compare(a.title, b.title)
+    : a.title.localeCompare(b.title, 'es', { sensitivity: 'base' });
+}
+
 export function LibraryScreen() {
   const { accentColor, displayName, appPrefs } = useAuth();
   const {
@@ -41,8 +54,8 @@ export function LibraryScreen() {
     importAudioFiles,
     addDirectAudioUrl,
     playTrack,
-    isFavorite,
     toggleFavorite,
+    prefetchTrackMetadata,
   } = usePlayer();
 
   const [search, setSearch] = useState('');
@@ -54,11 +67,30 @@ export function LibraryScreen() {
   const [urlInput, setUrlInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
   const [artistInput, setArtistInput] = useState('');
+  const prefetchMetadataRef = useRef(prefetchTrackMetadata);
+  prefetchMetadataRef.current = prefetchTrackMetadata;
+
+  const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
+  // These callbacks stay stable while playback position updates every few
+  // hundred milliseconds, so the large music list does not redraw needlessly.
+  const viewabilityConfig = useRef({
+    itemVisiblePercentThreshold: 30,
+    minimumViewTime: 180,
+  }).current;
+  const onViewableItemsChanged = useRef(
+    ({ viewableItems }: { viewableItems: { item?: unknown }[] }) => {
+      const visibleTracks = viewableItems
+        .map((token) => token.item as Track | undefined)
+        .filter((track): track is Track => Boolean(track?.id));
+      prefetchMetadataRef.current(visibleTracks);
+    }
+  ).current;
 
   const filteredTracks = useMemo(() => {
     let base: Track[] = allTracks;
     if (filter === 'favorites') {
-      base = allTracks.filter((t) => favoriteIds.includes(t.id));
+      base = allTracks.filter((t) => favoriteIdSet.has(t.id));
     } else if (filter === 'recent') {
       const map = new Map(allTracks.map((t) => [t.id, t]));
       base = recentIds
@@ -80,14 +112,33 @@ export function LibraryScreen() {
 
     return [...matched].sort((a, b) => {
       if (sortBy === 'alpha') {
-        return a.title.localeCompare(b.title, 'es', { sensitivity: 'base' });
+        return compareTrackTitles(a, b);
       }
       if (b.addedAt !== a.addedAt) {
         return b.addedAt - a.addedAt;
       }
-      return a.title.localeCompare(b.title, 'es', { sensitivity: 'base' });
+      return compareTrackTitles(a, b);
     });
-  }, [allTracks, favoriteIds, filter, importedTracks, recentIds, search, sortBy]);
+  }, [allTracks, favoriteIdSet, filter, importedTracks, recentIds, search, sortBy]);
+
+  const filteredTracksRef = useRef(filteredTracks);
+  filteredTracksRef.current = filteredTracks;
+  const playTrackRef = useRef(playTrack);
+  playTrackRef.current = playTrack;
+  const toggleFavoriteRef = useRef(toggleFavorite);
+  toggleFavoriteRef.current = toggleFavorite;
+
+  const handlePressTrack = useCallback((track: Track) => {
+    void playTrackRef.current(track, filteredTracksRef.current);
+  }, []);
+
+  const handleToggleFavoriteId = useCallback((trackId: string) => {
+    toggleFavoriteRef.current(trackId);
+  }, []);
+
+  const handleMoreTrack = useCallback((track: Track) => {
+    setSelectedTrack(track);
+  }, []);
 
   const handleImportFolder = async () => {
     try {
@@ -157,6 +208,30 @@ export function LibraryScreen() {
       filteredTracks[Math.floor(Math.random() * filteredTracks.length)];
     playTrack(randomTrack, filteredTracks);
   };
+
+  const renderTrackItem = useCallback(
+    ({ item }: ListRenderItemInfo<Track>) => (
+      <TrackRow
+        track={item}
+        isActive={currentTrack?.id === item.id}
+        isPlaying={isPlaying}
+        isFavorite={favoriteIdSet.has(item.id)}
+        accentColor={accentColor}
+        onPressTrack={handlePressTrack}
+        onToggleFavoriteId={handleToggleFavoriteId}
+        onMoreTrack={handleMoreTrack}
+      />
+    ),
+    [
+      accentColor,
+      currentTrack?.id,
+      favoriteIdSet,
+      handleMoreTrack,
+      handlePressTrack,
+      handleToggleFavoriteId,
+      isPlaying,
+    ]
+  );
 
   return (
     <View style={styles.container}>
@@ -371,20 +446,16 @@ export function LibraryScreen() {
 
       <FlatList
         data={filteredTracks}
-        keyExtractor={(item) => item.id}
+        keyExtractor={trackKeyExtractor}
         contentContainerStyle={styles.listContent}
-        renderItem={({ item }) => (
-          <TrackRow
-            track={item}
-            isActive={currentTrack?.id === item.id}
-            isPlaying={isPlaying}
-            isFavorite={isFavorite(item.id)}
-            accentColor={accentColor}
-            onPress={() => playTrack(item, filteredTracks)}
-            onToggleFavorite={() => toggleFavorite(item.id)}
-            onMorePress={() => setSelectedTrack(item)}
-          />
-        )}
+        renderItem={renderTrackItem}
+        onViewableItemsChanged={onViewableItemsChanged}
+        viewabilityConfig={viewabilityConfig}
+        removeClippedSubviews={Platform.OS === 'android'}
+        initialNumToRender={9}
+        maxToRenderPerBatch={6}
+        updateCellsBatchingPeriod={50}
+        windowSize={5}
         ListEmptyComponent={
           <View style={styles.emptyCard}>
             <Ionicons name="disc-outline" size={48} color={COLORS.cyan} />

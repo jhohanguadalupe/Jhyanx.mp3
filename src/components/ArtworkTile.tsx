@@ -14,7 +14,7 @@ interface ArtworkTileProps {
   accentColor?: string;
 }
 
-export function ArtworkTile({
+export const ArtworkTile = React.memo(function ArtworkTile({
   colors,
   artworkUri,
   size,
@@ -41,6 +41,7 @@ export function ArtworkTile({
           source={{ uri: artworkUri }}
           style={{ width: size, height: size, borderRadius }}
           resizeMode="cover"
+          fadeDuration={0}
         />
         {isPlaying ? (
           <View style={styles.playingScrim}>
@@ -81,7 +82,7 @@ export function ArtworkTile({
       </View>
     </LinearGradient>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrapper: {

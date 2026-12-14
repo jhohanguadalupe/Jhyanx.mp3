@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  PermissionsAndroid,
+  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -30,6 +37,26 @@ function MainShell() {
   useEffect(() => {
     setPlaybackRate(appPrefs.defaultPlaybackRate);
   }, [appPrefs.defaultPlaybackRate, setPlaybackRate]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
+
+    const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+    PermissionsAndroid.check(permission)
+      .then((granted) => {
+        if (granted) return;
+        return PermissionsAndroid.request(permission, {
+          title: 'Notificaciones de música',
+          message:
+            'Permite mostrar los controles de reproducción de Jhyanx.mp3 en las notificaciones y la pantalla bloqueada.',
+          buttonPositive: 'Permitir',
+          buttonNegative: 'Ahora no',
+        });
+      })
+      .catch(() => {
+        // Playback remains available if the notification prompt is unavailable.
+      });
+  }, []);
 
   const openQueueFromPlayer = () => {
     setPlaylistsSectionKey('queue');

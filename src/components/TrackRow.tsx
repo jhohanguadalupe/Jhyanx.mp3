@@ -13,12 +13,15 @@ interface TrackRowProps {
   isPlaying: boolean;
   isFavorite: boolean;
   accentColor?: string;
-  onPress: () => void;
-  onToggleFavorite: () => void;
-  onMorePress: () => void;
+  onPress?: () => void;
+  onToggleFavorite?: () => void;
+  onMorePress?: () => void;
+  onPressTrack?: (track: Track) => void;
+  onToggleFavoriteId?: (trackId: string) => void;
+  onMoreTrack?: (track: Track) => void;
 }
 
-export function TrackRow({
+export const TrackRow = React.memo(function TrackRow({
   track,
   isActive,
   isPlaying,
@@ -27,6 +30,9 @@ export function TrackRow({
   onPress,
   onToggleFavorite,
   onMorePress,
+  onPressTrack,
+  onToggleFavoriteId,
+  onMoreTrack,
 }: TrackRowProps) {
   const [focused, setFocused] = useState(false);
 
@@ -38,7 +44,7 @@ export function TrackRow({
         { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
         isActive && [styles.activeRow, { shadowColor: accentColor }],
       ]}
-      onPress={onPress}
+      onPress={() => (onPressTrack ? onPressTrack(track) : onPress?.())}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       accessibilityRole="button"
@@ -52,6 +58,7 @@ export function TrackRow({
             style={styles.bgPhoto}
             resizeMode="cover"
             blurRadius={2}
+            fadeDuration={0}
           />
           <LinearGradient
             colors={
@@ -96,7 +103,9 @@ export function TrackRow({
 
       <TouchableOpacity
         style={[styles.iconBtn, isFavorite && styles.iconBtnFav]}
-        onPress={onToggleFavorite}
+        onPress={() =>
+          onToggleFavoriteId ? onToggleFavoriteId(track.id) : onToggleFavorite?.()
+        }
         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
         <Ionicons
@@ -108,14 +117,14 @@ export function TrackRow({
 
       <TouchableOpacity
         style={styles.iconBtn}
-        onPress={onMorePress}
+        onPress={() => (onMoreTrack ? onMoreTrack(track) : onMorePress?.())}
         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
         <Ionicons name="ellipsis-vertical" size={18} color={COLORS.textSecondary} />
       </TouchableOpacity>
     </TouchableOpacity>
   );
-}
+});
 
 const styles = StyleSheet.create({
   row: {

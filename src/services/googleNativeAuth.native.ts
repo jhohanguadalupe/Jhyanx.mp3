@@ -28,20 +28,28 @@ export async function signInWithNativeGoogle(webClientId: string): Promise<strin
   return tokens.accessToken || null;
 }
 
-export async function refreshNativeGoogleAccessToken(webClientId: string): Promise<string | null> {
+export async function refreshNativeGoogleAccessToken(
+  webClientId: string,
+  expiredAccessToken?: string | null
+): Promise<string | null> {
   configureNativeGoogleSignIn(webClientId);
+  if (expiredAccessToken) {
+    await GoogleSignin.clearCachedAccessToken(expiredAccessToken).catch(() => {});
+  }
   try {
+    const tokens = await GoogleSignin.getTokens();
+    if (tokens.accessToken) return tokens.accessToken;
+  } catch {
+    // A silent account restore below may still obtain a fresh token.
+  }
+
+  try {
+    const restored = await GoogleSignin.signInSilently();
+    if (restored.type !== 'success') return null;
     const tokens = await GoogleSignin.getTokens();
     return tokens.accessToken || null;
   } catch {
-    try {
-      const restored = await GoogleSignin.signInSilently();
-      if (restored.type !== 'success') return null;
-      const tokens = await GoogleSignin.getTokens();
-      return tokens.accessToken || null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 

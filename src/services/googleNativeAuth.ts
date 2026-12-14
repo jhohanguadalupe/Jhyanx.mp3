@@ -4,7 +4,8 @@ export async function signInWithNativeGoogle(_webClientId: string): Promise<stri
 }
 
 export async function refreshNativeGoogleAccessToken(
-  _webClientId: string
+  _webClientId: string,
+  _expiredAccessToken?: string | null
 ): Promise<string | null> {
   return null;
 }

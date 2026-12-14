@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlaybackProgress, usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import { getActiveLyricIndex, parseLyrics } from '../utils/lyrics';
 
@@ -26,8 +26,9 @@ function formatLrcTag(seconds: number): string {
 }
 
 export function LyricsModal({ visible, onClose }: LyricsModalProps) {
-  const { currentTrack, currentTime, seekTo, getLyricsForTrack, setTrackLyrics } =
+  const { currentTrack, seekTo, getLyricsForTrack, setTrackLyrics } =
     usePlayer();
+  const { currentTime } = usePlaybackProgress();
 
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState('');

@@ -5,11 +5,8 @@ import { useAuth } from '../context/AuthContext';
 
 const GRID_STEP = 38;
 
-export function AppBackdrop() {
-  const { accentColor, secondaryAccentColor } = useAuth();
-
+const NativeGridOverlay = React.memo(function NativeGridOverlay() {
   const nativeGridLines = useMemo(() => {
-    if (Platform.OS === 'web') return null;
     const { width, height } = Dimensions.get('window');
     const cols = Math.ceil(width / GRID_STEP) + 1;
     const rows = Math.ceil(height / GRID_STEP) + 1;
@@ -18,6 +15,21 @@ export function AppBackdrop() {
       hLines: Array.from({ length: rows }, (_, i) => i * GRID_STEP),
     };
   }, []);
+
+  return (
+    <View style={styles.nativeGrid}>
+      {nativeGridLines.vLines.map((left) => (
+        <View key={`v-${left}`} style={[styles.vLine, { left }]} />
+      ))}
+      {nativeGridLines.hLines.map((top) => (
+        <View key={`h-${top}`} style={[styles.hLine, { top }]} />
+      ))}
+    </View>
+  );
+});
+
+export function AppBackdrop() {
+  const { accentColor, secondaryAccentColor } = useAuth();
 
   return (
     <View style={styles.root} pointerEvents="none">
@@ -35,16 +47,9 @@ export function AppBackdrop() {
             ]
           }
         />
-      ) : nativeGridLines ? (
-        <View style={styles.nativeGrid}>
-          {nativeGridLines.vLines.map((left) => (
-            <View key={`v-${left}`} style={[styles.vLine, { left }]} />
-          ))}
-          {nativeGridLines.hLines.map((top) => (
-            <View key={`h-${top}`} style={[styles.hLine, { top }]} />
-          ))}
-        </View>
-      ) : null}
+      ) : (
+        <NativeGridOverlay />
+      )}
 
       {/* Soft dual-tone gradient gliding gently across the grid without glare */}
       <LinearGradient

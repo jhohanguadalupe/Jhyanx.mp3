@@ -25,11 +25,11 @@ import {
   type YouTubeVideoItem,
 } from '../services/youtubeApi';
 import {
-  clearNativeGoogleAccessToken,
   configureNativeGoogleSignIn,
   refreshNativeGoogleAccessToken,
   signOutNativeGoogle,
 } from '../services/googleNativeAuth';
+import { requestSilentGoogleWebToken } from '../services/googleWebAuth';
 import { COLORS } from '../theme/colors';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -249,8 +249,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (appPrefs.accentMode !== 'loop') return;
     const total = ACCENT_THEMES.length;
     const interval = setInterval(() => {
-      setLoopPhase((prev) => (prev + 0.022) % total);
-    }, 100);
+      setLoopPhase((prev) => (prev + 0.088) % total);
+    }, 400);
     return () => clearInterval(interval);
   }, [appPrefs.accentMode]);
   const hydratedRef = useRef(false);
@@ -300,7 +300,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const persistAuthConfig = useCallback(async (next: StoredAuthConfig) => {
     configRef.current = next;
     try {
-      await AsyncStorage.setItem(STORAGE_KEYS.AUTH_CONFIG, JSON.stringify(next));
+      // Access tokens are short lived. Keep them in memory and let Google
+      // restore/renew them; never leave bearer tokens in browser localStorage.
+      await AsyncStorage.setItem(
+        STORAGE_KEYS.AUTH_CONFIG,
+        JSON.stringify({ ...next, googleAccessToken: null })
+      );
     } catch {
       // Ignore storage error
     }
@@ -319,18 +324,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const snapshot = configRef.current;
       const currentToken = tokenOverride || snapshot.googleAccessToken;
       const refreshToken = googleRefreshTokenRef.current;
-      if (Platform.OS === 'web') return currentToken || null;
-
       const expiresAt = snapshot.googleTokenExpiresAt || 0;
       if (!forceRefresh && currentToken && expiresAt - Date.now() > 60_000) {
         return currentToken;
       }
 
+      if (Platform.OS === 'web') {
+        if (!snapshot.googleWebClientId || !snapshot.googleProfile) return null;
+        try {
+          const refreshed = await requestSilentGoogleWebToken(
+            snapshot.googleWebClientId,
+            snapshot.googleProfile.email
+          );
+          if (!refreshed?.accessToken) return null;
+          const nextExpiresAt = Date.now() + refreshed.expiresIn * 1000;
+          setGoogleAccessToken(refreshed.accessToken);
+          await persistAuthConfig({
+            ...configRef.current,
+            googleAccessToken: refreshed.accessToken,
+            googleTokenExpiresAt: nextExpiresAt,
+          });
+          return refreshed.accessToken;
+        } catch {
+          // Keep the cached profile and YouTube data. If the Google browser
+          // session cannot renew silently, the next explicit sign-in can recover it.
+          if (!forceRefresh && currentToken && expiresAt > Date.now()) return currentToken;
+          return null;
+        }
+      }
+
       if (Platform.OS === 'android') {
         const freshToken = await refreshNativeGoogleAccessToken(
-          snapshot.googleWebClientId
+          snapshot.googleWebClientId,
+          currentToken
         );
-        if (!freshToken) return currentToken || null;
+        if (!freshToken) {
+          return !forceRefresh && currentToken && expiresAt > Date.now()
+            ? currentToken
+            : null;
+        }
         const nextExpiresAt = Date.now() + 3_500 * 1000;
         setGoogleAccessToken(freshToken);
         await persistAuthConfig({
@@ -382,8 +414,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           });
           return null;
         }
-        // A temporary network error must not erase credentials or sign the user out.
-        return currentToken;
+        // Retain a token only while its known expiry is still in the future.
+        return currentToken && expiresAt > Date.now() ? currentToken : null;
       }
     },
     [persistAuthConfig]
@@ -430,17 +462,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           accountData = await fetchAccount(activeToken);
         } catch (err) {
-          if (
-            !(err instanceof Error) ||
-            err.message !== 'SESSION_EXPIRED' ||
-            (!googleRefreshTokenRef.current && Platform.OS !== 'android')
-          ) {
+          if (!(err instanceof Error) || err.message !== 'SESSION_EXPIRED') {
             throw err;
           }
-          if (Platform.OS === 'android') {
-            await clearNativeGoogleAccessToken(activeToken);
-          }
-          activeToken = (await getFreshGoogleAccessToken(activeToken, true)) || activeToken;
+          activeToken = await getFreshGoogleAccessToken(activeToken, true);
+          if (!activeToken) throw err;
           accountData = await fetchAccount(activeToken);
         }
         const [prof, likes, pls, subs] = accountData;
@@ -625,6 +651,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (savedGoogleToken) {
             setGoogleAccessToken(savedGoogleToken);
             loadYouTubeWithToken(savedGoogleToken, parsed);
+          } else if (parsed.googleProfile) {
+            // Keep the profile and cached YouTube data visible, but do not mark
+            // an expired bearer token as an active session.
+            setGoogleAccessToken(null);
+            setYoutubeError('Google necesita volver a autorizar el acceso a YouTube. Inicia sesión para renovar la sesión.');
+            await persistAuthConfig({
+              ...configRef.current,
+              googleAccessToken: null,
+            });
           }
           // Discard old Spotify credentials during migration; the app no longer uses Spotify.
           if ('spotifyAccessToken' in parsed || 'spotifyClientId' in parsed) {
@@ -635,7 +670,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         // Migrate from v1 YouTube-only storage if present
         const legacyRaw = await AsyncStorage.getItem(STORAGE_KEYS.LEGACY_GOOGLE);
-        if (!mounted || !legacyRaw) return;
+        if (!mounted) return;
+        if (!legacyRaw) return;
         const legacy = JSON.parse(legacyRaw);
         const migrated: StoredAuthConfig = {
           googleWebClientId: legacy.webClientId || '',
@@ -726,9 +762,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshYouTubePreferences = useCallback(async () => {
-    if (!googleAccessToken) return;
-    await loadYouTubeWithToken(googleAccessToken);
-  }, [googleAccessToken, loadYouTubeWithToken]);
+    const token = await getFreshGoogleAccessToken(configRef.current.googleAccessToken);
+    if (!token) {
+      setYoutubeError('No se pudo renovar la sesión de Google. Inicia sesión de nuevo para sincronizar YouTube.');
+      return;
+    }
+    await loadYouTubeWithToken(token);
+  }, [getFreshGoogleAccessToken, loadYouTubeWithToken]);
 
   const refreshYouTubeMix = useCallback(
     async (excludeIds: string[] = []): Promise<YouTubeVideoItem[]> => {
@@ -862,46 +902,90 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return 'Invitado';
   }, [appPrefs.customDisplayName, googleProfile?.name]);
 
-  const value: AuthContextValue = {
-    googleWebClientId,
-    googleAndroidClientId,
-    googleAccessToken,
-    googleProfile,
-    youtubeLikedVideos,
-    youtubeRecommended,
-    youtubePlaylists,
-    youtubeSubscriptions,
-    hiddenYouTubeChannelIds,
-    hiddenYouTubeChannelsLoaded,
-    setYouTubeChannelHidden,
-    setYouTubeChannelsHidden,
-    youtubeLoading,
-    youtubeMixLoading,
-    youtubeError,
-    getValidGoogleAccessToken,
-    setGoogleClientIds,
-    saveOAuthClientIds,
-    completeGoogleSignIn,
-    refreshYouTubePreferences,
-    refreshYouTubeMix,
-    recordYouTubeSeed,
-    signOutGoogle,
-    setYoutubeError,
+  const openAccountModal = useCallback(() => setIsAccountModalOpen(true), []);
+  const closeAccountModal = useCallback(() => setIsAccountModalOpen(false), []);
+  const openFollowedChannels = useCallback(() => setIsFollowedChannelsOpen(true), []);
+  const closeFollowedChannels = useCallback(() => setIsFollowedChannelsOpen(false), []);
 
-    appPrefs,
-    accentColor,
-    secondaryAccentColor,
-    displayName,
-    updateAppPrefs,
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      googleWebClientId,
+      googleAndroidClientId,
+      googleAccessToken,
+      googleProfile,
+      youtubeLikedVideos,
+      youtubeRecommended,
+      youtubePlaylists,
+      youtubeSubscriptions,
+      hiddenYouTubeChannelIds,
+      hiddenYouTubeChannelsLoaded,
+      setYouTubeChannelHidden,
+      setYouTubeChannelsHidden,
+      youtubeLoading,
+      youtubeMixLoading,
+      youtubeError,
+      getValidGoogleAccessToken,
+      setGoogleClientIds,
+      saveOAuthClientIds,
+      completeGoogleSignIn,
+      refreshYouTubePreferences,
+      refreshYouTubeMix,
+      recordYouTubeSeed,
+      signOutGoogle,
+      setYoutubeError,
 
-    isAccountModalOpen,
-    openAccountModal: () => setIsAccountModalOpen(true),
-    closeAccountModal: () => setIsAccountModalOpen(false),
-    isFollowedChannelsOpen,
-    openFollowedChannels: () => setIsFollowedChannelsOpen(true),
-    closeFollowedChannels: () => setIsFollowedChannelsOpen(false),
-    redirectUriPreview,
-  };
+      appPrefs,
+      accentColor,
+      secondaryAccentColor,
+      displayName,
+      updateAppPrefs,
+
+      isAccountModalOpen,
+      openAccountModal,
+      closeAccountModal,
+      isFollowedChannelsOpen,
+      openFollowedChannels,
+      closeFollowedChannels,
+      redirectUriPreview,
+    }),
+    [
+      accentColor,
+      appPrefs,
+      closeAccountModal,
+      closeFollowedChannels,
+      completeGoogleSignIn,
+      displayName,
+      getValidGoogleAccessToken,
+      googleAccessToken,
+      googleAndroidClientId,
+      googleProfile,
+      googleWebClientId,
+      hiddenYouTubeChannelIds,
+      hiddenYouTubeChannelsLoaded,
+      isAccountModalOpen,
+      isFollowedChannelsOpen,
+      openAccountModal,
+      openFollowedChannels,
+      recordYouTubeSeed,
+      redirectUriPreview,
+      refreshYouTubeMix,
+      refreshYouTubePreferences,
+      saveOAuthClientIds,
+      secondaryAccentColor,
+      setGoogleClientIds,
+      setYouTubeChannelHidden,
+      setYouTubeChannelsHidden,
+      signOutGoogle,
+      updateAppPrefs,
+      youtubeError,
+      youtubeLikedVideos,
+      youtubeLoading,
+      youtubeMixLoading,
+      youtubePlaylists,
+      youtubeRecommended,
+      youtubeSubscriptions,
+    ]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

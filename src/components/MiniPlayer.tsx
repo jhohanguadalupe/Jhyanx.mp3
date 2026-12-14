@@ -3,7 +3,7 @@ import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlaybackProgress, usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import { ArtworkTile } from './ArtworkTile';
 
@@ -11,18 +11,17 @@ interface MiniPlayerProps {
   onOpenFullPlayer: () => void;
 }
 
-export function MiniPlayer({ onOpenFullPlayer }: MiniPlayerProps) {
+export const MiniPlayer = React.memo(function MiniPlayer({ onOpenFullPlayer }: MiniPlayerProps) {
   const { accentColor } = useAuth();
   const {
     currentTrack,
     isPlaying,
-    currentTime,
-    duration,
     isFavorite,
     toggleFavorite,
     togglePlayPause,
     playNext,
   } = usePlayer();
+  const { currentTime, duration } = usePlaybackProgress();
 
   if (!currentTrack) {
     return null;
@@ -129,7 +128,7 @@ export function MiniPlayer({ onOpenFullPlayer }: MiniPlayerProps) {
       </LinearGradient>
     </TouchableOpacity>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {

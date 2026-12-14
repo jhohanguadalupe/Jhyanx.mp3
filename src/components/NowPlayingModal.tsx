@@ -13,7 +13,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlaybackProgress, usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import { formatDuration } from '../utils/formatters';
 import { ArtworkTile } from './ArtworkTile';
@@ -41,8 +41,6 @@ export function NowPlayingModal({
     currentTrack,
     isPlaying,
     isBuffering,
-    currentTime,
-    duration,
     shuffle,
     repeatMode,
     sleepTimerMode,
@@ -56,6 +54,7 @@ export function NowPlayingModal({
     toggleShuffle,
     cycleRepeatMode,
   } = usePlayer();
+  const { currentTime, duration } = usePlaybackProgress();
 
   const [isSeeking, setIsSeeking] = useState(false);
   const [seekPreview, setSeekPreview] = useState(0);
@@ -65,10 +64,10 @@ export function NowPlayingModal({
   const [showActions, setShowActions] = useState(false);
 
   useEffect(() => {
-    if (!isSeeking) {
+    if (visible && !isSeeking) {
       setSeekPreview(currentTime);
     }
-  }, [currentTime, isSeeking]);
+  }, [currentTime, isSeeking, visible]);
 
   if (!currentTrack) return null;
 
