@@ -13,6 +13,7 @@ interface TrackRowProps {
   isPlaying: boolean;
   isFavorite: boolean;
   accentColor?: string;
+  sizeScale?: number;
   onPress?: () => void;
   onToggleFavorite?: () => void;
   onMorePress?: () => void;
@@ -27,6 +28,7 @@ export const TrackRow = React.memo(function TrackRow({
   isPlaying,
   isFavorite,
   accentColor = COLORS.cyan,
+  sizeScale = 1,
   onPress,
   onToggleFavorite,
   onMorePress,
@@ -35,11 +37,20 @@ export const TrackRow = React.memo(function TrackRow({
   onMoreTrack,
 }: TrackRowProps) {
   const [focused, setFocused] = useState(false);
+  const scale = Math.min(1.35, Math.max(0.75, sizeScale));
+  const artworkSize = Math.round(54 * scale);
 
   return (
     <TouchableOpacity
       style={[
         styles.row,
+        {
+          paddingVertical: Math.round(10 * scale),
+          paddingHorizontal: Math.round(12 * scale),
+          borderRadius: Math.round(17 * scale),
+          marginBottom: Math.round(8 * scale),
+          borderWidth: 1.15 * scale,
+        },
         Platform.isTV && focused && styles.rowFocused,
         { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
         isActive && [styles.activeRow, { shadowColor: accentColor }],
@@ -76,33 +87,53 @@ export const TrackRow = React.memo(function TrackRow({
       <ArtworkTile
         colors={track.gradientColors}
         artworkUri={track.artworkUri}
-        size={54}
-        borderRadius={12}
+        size={artworkSize}
+        borderRadius={Math.round(12 * scale)}
         isPlaying={isActive && isPlaying}
         accentColor={accentColor}
       />
 
-      <View style={styles.meta}>
+      <View
+        style={[
+          styles.meta,
+          { marginLeft: Math.round(13 * scale), marginRight: Math.round(8 * scale) },
+        ]}
+      >
         <Text
-          style={[styles.title, isActive && { color: accentColor }]}
+          style={[styles.title, { fontSize: 15 * scale }, isActive && { color: accentColor }]}
           numberOfLines={1}
         >
           {track.title}
         </Text>
-        <View style={styles.subtitleRow}>
-          <Text style={styles.artist} numberOfLines={1}>
+        <View style={[styles.subtitleRow, { marginTop: Math.round(4 * scale), gap: 6 * scale }]}>
+          <Text style={[styles.artist, { fontSize: 12.5 * scale }]} numberOfLines={1}>
             {track.artist}
           </Text>
           {track.duration > 0 ? (
-            <View style={styles.durationPill}>
-              <Text style={styles.duration}>{formatDuration(track.duration)}</Text>
+            <View
+              style={[
+                styles.durationPill,
+                {
+                  paddingHorizontal: Math.round(6 * scale),
+                  paddingVertical: Math.max(1, Math.round(2 * scale)),
+                  borderRadius: Math.round(6 * scale),
+                },
+              ]}
+            >
+              <Text style={[styles.duration, { fontSize: 11 * scale }]}>
+                {formatDuration(track.duration)}
+              </Text>
             </View>
           ) : null}
         </View>
       </View>
 
       <TouchableOpacity
-        style={[styles.iconBtn, isFavorite && styles.iconBtnFav]}
+        style={[
+          styles.iconBtn,
+          { width: 34 * scale, height: 34 * scale, borderRadius: 17 * scale },
+          isFavorite && styles.iconBtnFav,
+        ]}
         onPress={() =>
           onToggleFavoriteId ? onToggleFavoriteId(track.id) : onToggleFavorite?.()
         }
@@ -110,17 +141,17 @@ export const TrackRow = React.memo(function TrackRow({
       >
         <Ionicons
           name={isFavorite ? 'heart' : 'heart-outline'}
-          size={19}
+          size={19 * scale}
           color={isFavorite ? COLORS.magenta : COLORS.textMuted}
         />
       </TouchableOpacity>
 
       <TouchableOpacity
-        style={styles.iconBtn}
+        style={[styles.iconBtn, { width: 34 * scale, height: 34 * scale, borderRadius: 17 * scale }]}
         onPress={() => (onMoreTrack ? onMoreTrack(track) : onMorePress?.())}
         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
-        <Ionicons name="ellipsis-vertical" size={18} color={COLORS.textSecondary} />
+        <Ionicons name="ellipsis-vertical" size={18 * scale} color={COLORS.textSecondary} />
       </TouchableOpacity>
     </TouchableOpacity>
   );
@@ -169,8 +200,6 @@ const styles = StyleSheet.create({
   },
   meta: {
     flex: 1,
-    marginLeft: 13,
-    marginRight: 8,
   },
   title: {
     color: COLORS.text,
@@ -184,8 +213,6 @@ const styles = StyleSheet.create({
   subtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 4,
-    gap: 6,
   },
   artist: {
     color: '#CBD0EB',

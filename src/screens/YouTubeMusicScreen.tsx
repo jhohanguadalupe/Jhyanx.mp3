@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { WebView } from 'react-native-webview';
 import { AccountAvatarButton } from '../components/AccountAvatarButton';
 import { GoogleSignInButton } from '../components/OAuthButtons';
@@ -40,6 +41,16 @@ import { COLORS } from '../theme/colors';
 const UntypedWebView: any = WebView;
 
 const APP_REFERER_ORIGIN = 'https://com.pulsebeat.personalplayer';
+
+// Android phones: opt-in background controls keep the official YouTube
+// embed alive while a silent native player exposes lock-screen controls.
+const BG_PLAYBACK_STORAGE_KEY = 'pulsebeat.youtube.backgroundPlayback';
+const YOUTUBE_BACKGROUND_SILENCE = require('../../assets/silence.wav');
+
+function extractEmbedVideoId(embedUrl: string): string | null {
+  const match = embedUrl.match(/\/embed\/([A-Za-z0-9_-]{11})(?:[?/#]|$)/);
+  return match ? match[1] : null;
+}
 
 type YtMoodFilter = 'home' | 'likes' | 'playlists' | 'channels' | 'saved';
 type ArtistSortOrder = 'popular' | 'newest' | 'oldest';
@@ -166,6 +177,7 @@ function buildYouTubeEmbedHtml(embedUrl: string, autoPlay: boolean): string {
             : d && d.event === 'infoDelivery' && d.info
               ? d.info.playerState
               : null;
+          if (playerState === 1) { endedSent = false; }
           if (typeof playerState === 'number' && window.ReactNativeWebView) {
             window.ReactNativeWebView.postMessage('YT_STATE:' + playerState);
           }
@@ -340,6 +352,21 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
   const [autoPlayNext, setAutoPlayNext] = useState(true);
   const [isYoutubePlaying, setIsYoutubePlaying] = useState(false);
   const [hasStartedPlayback, setHasStartedPlayback] = useState(false);
+  const canBackgroundPlay = Platform.OS === 'android' && !Platform.isTV;
+  const [backgroundPlayback, setBackgroundPlayback] = useState(false);
+  const [wvFreeze, setWvFreeze] = useState<{ media: ActivePlayerMedia; nonce: number } | null>(null);
+  const backgroundPlaybackRef = useRef(canBackgroundPlay);
+  const ytPlayingRef = useRef(false);
+  const lastBgAdvanceRef = useRef(0);
+  const nativeAudioRef = useRef<AudioPlayer | null>(null);
+  const nativeOwnsRef = useRef(false);
+  const advancedInBackgroundRef = useRef(false);
+  const onLeaveAppRef = useRef<() => void>(() => {});
+  const onReturnAppRef = useRef<() => void>(() => {});
+  const stopNativeAudioRef = useRef<() => void>(() => {});
+  const startBackgroundSessionRef = useRef<(media: ActivePlayerMedia) => Promise<boolean>>(
+    async () => false
+  );
 
   const webIframeRef = useRef<any>(null);
   const mainScrollRef = useRef<any>(null);
@@ -434,26 +461,77 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     );
   }, []);
 
+  // Android only: loads another video inside the already-running player so the
+  // next song can start while the screen is off (no WebView reload needed).
+  const sendYouTubeLoadVideo = useCallback((videoId: string) => {
+    const payload = JSON.stringify({ event: 'command', func: 'loadVideoById', args: [videoId] });
+    nativeWebViewRef.current?.injectJavaScript(
+      `(() => { const f = document.getElementById('ytplayer'); if (f && f.contentWindow) f.contentWindow.postMessage(${JSON.stringify(payload)}, '*'); })(); true;`
+    );
+  }, []);
+
   useEffect(() => {
     const subscription = DeviceEventEmitter.addListener('pause-youtube-player', () => {
       sendYouTubeCommand('pauseVideo');
       setIsYoutubePlaying(false);
+      ytPlayingRef.current = false;
+      stopNativeAudioRef.current();
     });
     // Let the browser apply its own background-media behavior on web.
     const appStateSubscription =
       Platform.OS === 'web'
         ? null
         : AppState.addEventListener('change', (state) => {
-            if (state !== 'active') {
-              sendYouTubeCommand('pauseVideo');
-              setIsYoutubePlaying(false);
+            if (state === 'active') {
+              onReturnAppRef.current();
+              return;
             }
+            if (state !== 'background') return;
+            if (Platform.OS === 'android' && backgroundPlaybackRef.current) {
+              onLeaveAppRef.current();
+              return;
+            }
+            sendYouTubeCommand('pauseVideo');
+            setIsYoutubePlaying(false);
+            ytPlayingRef.current = false;
           });
     return () => {
       subscription.remove();
       appStateSubscription?.remove();
     };
   }, [sendYouTubeCommand]);
+
+  // ---- Background playback ("Fondo"), opt-in and Android phones only ----
+  useEffect(() => {
+    if (!canBackgroundPlay) return;
+    let active = true;
+    AsyncStorage.getItem(BG_PLAYBACK_STORAGE_KEY)
+      .then((value) => {
+        if (active) setBackgroundPlayback(value === '1');
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [canBackgroundPlay]);
+
+  const toggleBackgroundPlayback = useCallback(() => {
+    setBackgroundPlayback((prev) => {
+      const next = !prev;
+      AsyncStorage.setItem(BG_PLAYBACK_STORAGE_KEY, next ? '1' : '0').catch(() => {});
+      if (!next) stopNativeAudioRef.current();
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    backgroundPlaybackRef.current = backgroundPlayback;
+    if (!backgroundPlayback) stopNativeAudioRef.current();
+  }, [backgroundPlayback]);
+
+  // When a new playback is started normally (queue jump, tap, app in foreground),
+  // release the frozen WebView source so the player reloads as usual.
+  useEffect(() => {
+    setWvFreeze(null);
+  }, [playNonce]);
 
   const displayedLikes = useMemo(() => {
     if (showAllLikes || youtubeMusicLikes.length === 0) {
@@ -851,6 +929,10 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
       if (freshMix.length > 0) {
         const nextQueue = videosToMediaQueue(freshMix);
         const firstNew = { ...nextQueue[0], autoPlay: true };
+        const isBackgroundPlayback =
+          Platform.OS === 'android' &&
+          backgroundPlaybackRef.current &&
+          (nativeOwnsRef.current || AppState.currentState !== 'active');
         pauseForExternalPlayback();
         endedKeyRef.current = null;
         webAckRef.current = false;
@@ -859,14 +941,56 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
         setYtQueueSource('mix');
         setActiveMedia(firstNew);
         setHasStartedPlayback(true);
-        setIsYoutubePlaying(false);
-        setPlayNonce((n) => n + 1);
+        if (isBackgroundPlayback) {
+          const current = activeMediaRef.current;
+          lastBgAdvanceRef.current = Date.now();
+          advancedInBackgroundRef.current = true;
+          setWvFreeze((prev) =>
+            prev ?? (current ? { media: current, nonce: playNonceRef.current } : null)
+          );
+          const firstVideoId = extractEmbedVideoId(firstNew.embedUrl);
+          if (firstVideoId) {
+            if (!nativeOwnsRef.current) await startBackgroundSessionRef.current(firstNew);
+            sendYouTubeLoadVideo(firstVideoId);
+          }
+        } else {
+          setIsYoutubePlaying(false);
+          setPlayNonce((n) => n + 1);
+        }
         return;
       }
     }
 
     const nextIdx = (idx + 1) % q.length;
     const nextItem = { ...q[nextIdx], autoPlay: true };
+
+    // Keep the official embed mounted while background playback advances.
+    const bgVideoId =
+      Platform.OS === 'android' &&
+      backgroundPlaybackRef.current &&
+      (nativeOwnsRef.current || AppState.currentState !== 'active')
+        ? extractEmbedVideoId(nextItem.embedUrl)
+        : null;
+    if (bgVideoId) {
+      const current = activeMediaRef.current;
+      pauseForExternalPlayback();
+      endedKeyRef.current = null;
+      lastBgAdvanceRef.current = Date.now();
+      advancedInBackgroundRef.current = true;
+      setWvFreeze((prev) =>
+        prev ?? (current ? { media: current, nonce: playNonceRef.current } : null)
+      );
+      setYtQueueIndex(nextIdx);
+      setActiveMedia(nextItem);
+      setHasStartedPlayback(true);
+      if (!nativeOwnsRef.current) await startBackgroundSessionRef.current(nextItem);
+      sendYouTubeLoadVideo(bgVideoId);
+      if (nextItem.subtitle && nextItem.subtitle !== 'Enlace guardado') {
+        recordYouTubeSeed(nextItem.subtitle);
+      }
+      return;
+    }
+
     pauseForExternalPlayback();
     endedKeyRef.current = null;
     webAckRef.current = false;
@@ -878,7 +1002,7 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     if (nextItem.subtitle && nextItem.subtitle !== 'Enlace guardado') {
       recordYouTubeSeed(nextItem.subtitle);
     }
-  }, [pauseForExternalPlayback, recordYouTubeSeed, refreshYouTubeMix]);
+  }, [pauseForExternalPlayback, recordYouTubeSeed, refreshYouTubeMix, sendYouTubeLoadVideo]);
 
   const playPrevYoutube = useCallback(() => {
     const q = ytQueueRef.current;
@@ -895,6 +1019,143 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
     setIsYoutubePlaying(false);
     setPlayNonce((n) => n + 1);
   }, [pauseForExternalPlayback]);
+
+  useEffect(() => {
+    if (!canBackgroundPlay) return;
+    let player: AudioPlayer | null = null;
+    let subscription: { remove: () => void } | null = null;
+    let lastPlayerPlaying = false;
+
+    const releasePlayer = () => {
+      const released = player;
+      player = null;
+      subscription?.remove();
+      subscription = null;
+      if (nativeAudioRef.current === released) nativeAudioRef.current = null;
+      if (!released) return;
+      try {
+        released.pause();
+        released.clearLockScreenControls();
+        released.remove();
+      } catch {
+        // Ignore shutdown errors from an already-released player.
+      }
+    };
+
+    startBackgroundSessionRef.current = async (media) => {
+      if (!backgroundPlaybackRef.current) return false;
+      try {
+        // Expo requires doNotMix for Android lock-screen media controls.
+        // PlayerContext also uses this mode, so ending this session restores
+        // the same audio-session behavior used by local music.
+        await setAudioModeAsync({
+          playsInSilentMode: true,
+          shouldPlayInBackground: true,
+          interruptionMode: 'doNotMix',
+        });
+        if (!player) {
+          player = createAudioPlayer(YOUTUBE_BACKGROUND_SILENCE, { updateInterval: 500 });
+          player.loop = true;
+          nativeAudioRef.current = player;
+          lastPlayerPlaying = player.playing;
+          subscription = player.addListener('playbackStatusUpdate', (status) => {
+            if (!nativeOwnsRef.current || status.playing === lastPlayerPlaying) return;
+            lastPlayerPlaying = status.playing;
+            ytPlayingRef.current = status.playing;
+            setIsYoutubePlaying(status.playing);
+            sendYouTubeCommand(status.playing ? 'playVideo' : 'pauseVideo');
+          });
+        }
+        pauseForExternalPlayback();
+        lastPlayerPlaying = player.playing;
+        nativeOwnsRef.current = true;
+        player.setActiveForLockScreen(
+          true,
+          {
+            title: media.title,
+            artist: media.subtitle,
+            artworkUrl: `https://i.ytimg.com/vi/${media.id}/hqdefault.jpg`,
+          },
+          {}
+        );
+        player.play();
+        return true;
+      } catch {
+        nativeOwnsRef.current = false;
+        releasePlayer();
+        try {
+          await setAudioModeAsync({
+            playsInSilentMode: true,
+            shouldPlayInBackground: true,
+            interruptionMode: 'doNotMix',
+          });
+        } catch {
+          // Keep a failed optional background session from affecting playback.
+        }
+        return false;
+      }
+    };
+
+    stopNativeAudioRef.current = () => {
+      nativeOwnsRef.current = false;
+      releasePlayer();
+      void setAudioModeAsync({
+        playsInSilentMode: true,
+        shouldPlayInBackground: true,
+        interruptionMode: 'doNotMix',
+      }).catch(() => {});
+    };
+
+    onLeaveAppRef.current = () => {
+      if (nativeOwnsRef.current || !backgroundPlaybackRef.current || !ytPlayingRef.current) return;
+      const media = activeMediaRef.current;
+      if (!media) return;
+      void startBackgroundSessionRef.current(media).then((started) => {
+        if (!started) sendYouTubeCommand('pauseVideo');
+      });
+    };
+
+    onReturnAppRef.current = () => {
+      if (!nativeOwnsRef.current) return;
+      const shouldResumeVideo = player?.playing ?? false;
+      stopNativeAudioRef.current();
+      if (advancedInBackgroundRef.current) {
+        advancedInBackgroundRef.current = false;
+        setWvFreeze(null);
+        setPlayNonce((nonce) => nonce + 1);
+        return;
+      }
+      if (shouldResumeVideo) {
+        sendYouTubeCommand('playVideo');
+        setIsYoutubePlaying(true);
+        ytPlayingRef.current = true;
+      }
+    };
+
+    return () => {
+      startBackgroundSessionRef.current = async () => false;
+      stopNativeAudioRef.current = () => {};
+      onLeaveAppRef.current = () => {};
+      onReturnAppRef.current = () => {};
+      nativeOwnsRef.current = false;
+      releasePlayer();
+    };
+  }, [canBackgroundPlay, pauseForExternalPlayback, sendYouTubeCommand]);
+
+  useEffect(() => {
+    if (!canBackgroundPlay || !backgroundPlayback || !activeMedia) return;
+    const player = nativeAudioRef.current;
+    if (!player || !nativeOwnsRef.current) return;
+    try {
+      player.updateLockScreenMetadata({
+        title: activeMedia.title,
+        artist: activeMedia.subtitle,
+        artworkUrl: `https://i.ytimg.com/vi/${activeMedia.id}/hqdefault.jpg`,
+      });
+    } catch {
+      // Lock-screen metadata is best effort on supported Android devices.
+    }
+  }, [activeMedia, backgroundPlayback, canBackgroundPlay]);
 
   const handleVideoEnded = useCallback(() => {
     // Web playback always advances, matching the local app queue behavior.
@@ -1557,6 +1818,25 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   Auto
                 </Text>
               </TouchableOpacity> : null}
+              {!compact && canBackgroundPlay ? <TouchableOpacity
+                style={[styles.autoPillBtn, backgroundPlayback && styles.autoPillBtnActive]}
+                onPress={toggleBackgroundPlayback}
+                accessibilityLabel="Seguir sonando con la pantalla apagada"
+              >
+                <Ionicons
+                  name="moon"
+                  size={13}
+                  color={backgroundPlayback ? '#FFFFFF' : COLORS.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.autoPillText,
+                    backgroundPlayback && styles.autoPillTextActive,
+                  ]}
+                >
+                  Fondo
+                </Text>
+              </TouchableOpacity> : null}
               {!compact ? <TouchableOpacity
                 style={styles.openYtBtn}
                 onPress={() => openExternalUrl(activeMedia.url)}
@@ -1648,11 +1928,11 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
               ) : (
                 <UntypedWebView
                   ref={nativeWebViewRef}
-                  key={`${activeMedia.id}-${playNonce}`}
+                  key={`${(wvFreeze?.media ?? activeMedia).id}-${wvFreeze?.nonce ?? playNonce}`}
                   source={{
                     html: buildYouTubeEmbedHtml(
-                      activeMedia.embedUrl,
-                      Boolean(activeMedia.autoPlay)
+                      (wvFreeze?.media ?? activeMedia).embedUrl,
+                      Boolean((wvFreeze?.media ?? activeMedia).autoPlay)
                     ),
                     baseUrl: APP_REFERER_ORIGIN,
                   }}
@@ -1665,15 +1945,19 @@ export function YouTubeMusicScreen({ compact = false }: { compact?: boolean }) {
                   domStorageEnabled
                   setSupportMultipleWindows={false}
                   onMessage={(event: any) => {
-                    if (event.nativeEvent.data === 'YT_STATE:1') {
+                    const message = event.nativeEvent.data;
+                    if (message === 'YT_STATE:1') {
                       setIsYoutubePlaying(true);
                       setHasStartedPlayback(true);
-                    } else if (
-                      event.nativeEvent.data === 'YT_STATE:2' ||
-                      event.nativeEvent.data === 'YT_STATE:0'
-                    ) {
-                      setIsYoutubePlaying(false);
-                    } else if (event.nativeEvent.data === 'YT_ENDED') {
+                      ytPlayingRef.current = true;
+                    } else if (message === 'YT_STATE:2' || message === 'YT_STATE:0') {
+                      if (!nativeOwnsRef.current) {
+                        setIsYoutubePlaying(false);
+                        ytPlayingRef.current = false;
+                      }
+                    } else if (message === 'YT_ENDED') {
+                      // A just-loaded video can briefly report "ended"; ignore that.
+                      if (Date.now() - lastBgAdvanceRef.current < 4000) return;
                       handleVideoEnded();
                     }
                   }}
@@ -2854,11 +3138,22 @@ function VideoTrackRow({
   onPress: () => void;
 }) {
   const [focused, setFocused] = useState(false);
+  const { appPrefs } = useAuth();
+  const sizeScale =
+    appPrefs.interfaceSize === 'small' ? 0.82 : appPrefs.interfaceSize === 'large' ? 1.25 : 1;
+  const thumbSize = Math.round(54 * sizeScale);
 
   return (
     <TouchableOpacity
       style={[
         styles.trackRow,
+        {
+          paddingVertical: Math.round(9 * sizeScale),
+          paddingHorizontal: Math.round(10 * sizeScale),
+          borderRadius: Math.round(16 * sizeScale),
+          marginBottom: Math.round(7 * sizeScale),
+          borderWidth: 1.15 * sizeScale,
+        },
         Platform.isTV && focused && styles.trackRowFocused,
         { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
         isActive &&
@@ -2895,26 +3190,60 @@ function VideoTrackRow({
       ) : null}
 
       {video.thumbnailUrl ? (
-        <Image source={{ uri: video.thumbnailUrl }} style={styles.rowThumb} />
+        <View
+          style={[
+            styles.songThumbFrame,
+            {
+              width: thumbSize,
+              height: thumbSize,
+              borderRadius: Math.round(10 * sizeScale),
+            },
+          ]}
+        >
+          <Image
+            source={{ uri: video.thumbnailUrl }}
+            style={styles.songThumbImage}
+            resizeMode="cover"
+            fadeDuration={0}
+          />
+        </View>
       ) : (
-        <View style={[styles.rowThumb, styles.thumbFallback]}>
-          <Ionicons name="musical-note" size={20} color="#FFF" />
+        <View
+          style={[
+            styles.songThumbFrame,
+            styles.thumbFallback,
+            {
+              width: thumbSize,
+              height: thumbSize,
+              borderRadius: Math.round(10 * sizeScale),
+            },
+          ]}
+        >
+          <Ionicons name="musical-note" size={20 * sizeScale} color="#FFF" />
         </View>
       )}
-      <View style={styles.rowMeta}>
+      <View
+        style={[
+          styles.rowMeta,
+          { marginLeft: Math.round(12 * sizeScale), marginRight: Math.round(8 * sizeScale) },
+        ]}
+      >
         <Text
-          style={[styles.rowTitle, isActive && { color: accentColor }]}
+          style={[styles.rowTitle, { fontSize: 14.5 * sizeScale }, isActive && { color: accentColor }]}
           numberOfLines={1}
         >
           {video.title}
         </Text>
-        <Text style={styles.rowSub} numberOfLines={1}>
+        <Text
+          style={[styles.rowSub, { fontSize: 12.5 * sizeScale, marginTop: 2 * sizeScale }]}
+          numberOfLines={1}
+        >
           {video.channelTitle}
         </Text>
       </View>
       <Ionicons
         name={isActive ? 'volume-high' : 'play-circle-outline'}
-        size={22}
+        size={22 * sizeScale}
         color={isActive ? accentColor : COLORS.textSecondary}
       />
     </TouchableOpacity>
@@ -3871,6 +4200,17 @@ const styles = StyleSheet.create({
     width: 54,
     height: 54,
     borderRadius: 10,
+  },
+  songThumbFrame: {
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.2)',
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    flexShrink: 0,
+  },
+  songThumbImage: {
+    width: '100%',
+    height: '100%',
   },
   ytThumbSquare: {
     width: 48,

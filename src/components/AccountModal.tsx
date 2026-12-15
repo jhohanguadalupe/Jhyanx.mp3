@@ -21,6 +21,11 @@ import { COLORS } from '../theme/colors';
 import { GoogleSignInButton } from './OAuthButtons';
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5];
+const INTERFACE_SIZE_OPTIONS = [
+  { id: 'small', label: 'Pequeño' },
+  { id: 'medium', label: 'Mediano' },
+  { id: 'large', label: 'Grande' },
+] as const;
 
 export function AccountModal() {
   const {
@@ -464,6 +469,37 @@ export function AccountModal() {
                   );
                 })}
               </View>
+
+              <Text style={styles.fieldLabel}>Tamaño de interfaz</Text>
+              <View style={styles.interfaceSizeRow}>
+                {INTERFACE_SIZE_OPTIONS.map((option) => {
+                  const active = appPrefs.interfaceSize === option.id;
+                  return (
+                    <TouchableOpacity
+                      key={option.id}
+                      style={[
+                        styles.interfaceSizeChip,
+                        active && {
+                          borderColor: accentColor,
+                          backgroundColor: `${accentColor}18`,
+                        },
+                      ]}
+                      onPress={() => updateAppPrefs({ interfaceSize: option.id })}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text
+                        style={[
+                          styles.interfaceSizeText,
+                          active && { color: accentColor },
+                        ]}
+                      >
+                        {option.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </View>
 
           </ScrollView>
@@ -787,6 +823,24 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontWeight: '700',
     fontSize: 13,
+  },
+  interfaceSizeRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  interfaceSizeChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+  },
+  interfaceSizeText: {
+    color: COLORS.textSecondary,
+    fontWeight: '700',
+    fontSize: 12,
   },
   statsLine: {
     color: COLORS.textSecondary,

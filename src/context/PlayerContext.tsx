@@ -60,6 +60,18 @@ const STORAGE_KEYS = {
 const DEVICE_TRACKS_CACHE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const NATIVE_QUEUE_WINDOW_SIZE = 16;
 
+function nativeQueueMatchesTracks(
+  tracks: Track[],
+  baseIndex: number,
+  nativeTrackCount: number,
+  preparedTrackIds: string[] | null
+): boolean {
+  if (!preparedTrackIds || preparedTrackIds.length !== nativeTrackCount) return false;
+  return preparedTrackIds.every(
+    (trackId, localIndex) => tracks[baseIndex + localIndex]?.id === trackId
+  );
+}
+
 const DEFAULT_BOOKMARKS: OnlineBookmark[] = [
   {
     id: 'yt-lofi-demo',
@@ -1007,34 +1019,57 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       }))
     );
 
+    const currentIndex = queueIndexRef.current >= 0 ? queueIndexRef.current : queueIndex;
     setQueue((prev) => {
-      const index = prev.findIndex((queuedTrack) => queuedTrack.id === track.id);
-      if (index < 0) return prev;
+      const removedIndices: number[] = [];
+      prev.forEach((queuedTrack, index) => {
+        if (queuedTrack.id === track.id) removedIndices.push(index);
+      });
+      if (removedIndices.length === 0) return prev;
+
+      const nextQueue = prev.filter((queuedTrack) => queuedTrack.id !== track.id);
       trackStartGenerationRef.current += 1;
-      const localIndex = index - nativeQueueBaseIndexRef.current;
-      if (localIndex >= 0 && localIndex < nativeQueueTrackCountRef.current) {
-        player.remove(localIndex);
-        nativeQueueTrackCountRef.current -= 1;
-        preparedQueueTrackIdsRef.current?.splice(localIndex, 1);
-      } else if (index < nativeQueueBaseIndexRef.current) {
-        nativeQueueBaseIndexRef.current -= 1;
+      nativeQueueRevisionRef.current += 1;
+
+      // Remove duplicate queue entries from the native timeline in reverse
+      // order so each index remains valid while the native player shifts items.
+      for (const index of [...removedIndices].sort((a, b) => b - a)) {
+        const localIndex = index - nativeQueueBaseIndexRef.current;
+        if (localIndex >= 0 && localIndex < nativeQueueTrackCountRef.current) {
+          player.remove(localIndex);
+          nativeQueueTrackCountRef.current -= 1;
+          preparedQueueTrackIdsRef.current?.splice(localIndex, 1);
+        } else if (index < nativeQueueBaseIndexRef.current) {
+          nativeQueueBaseIndexRef.current -= 1;
+        }
       }
-      if (index === queueIndex) {
-        player.pause();
-        if (prev.length === 1) {
+
+      queueRef.current = nextQueue;
+      if (currentIndex >= 0) {
+        const removedBeforeCurrent = removedIndices.filter((index) => index < currentIndex).length;
+        const nextCurrentIndex = Math.min(
+          Math.max(0, currentIndex - removedBeforeCurrent),
+          Math.max(0, nextQueue.length - 1)
+        );
+        if (removedIndices.includes(currentIndex)) {
+          player.pause();
+        }
+        if (nextQueue.length === 0) {
+          setQueueIndex(-1);
+          queueIndexRef.current = -1;
+          player.pause();
           player.clearLockScreenControls?.();
           lockScreenControlsActiveRef.current = false;
           lastLockScreenPayloadKeyRef.current = null;
+        } else {
+          queueIndexRef.current = nextCurrentIndex;
+          setQueueIndex(nextCurrentIndex);
         }
-        setQueueIndex(-1);
-          queueIndexRef.current = -1;
-      } else if (index < queueIndex) {
-          queueIndexRef.current = Math.max(0, queueIndexRef.current - 1);
-          setQueueIndex(queueIndexRef.current);
       }
-      return prev.filter((queuedTrack) => queuedTrack.id !== track.id);
+      prefetchNativeQueue(nextQueue);
+      return nextQueue;
     });
-  }, [player, queueIndex]);
+  }, [player, prefetchNativeQueue, queueIndex]);
 
   const startTrackInternal = useCallback(
     async (tracks: Track[], targetIndex: number) => {
@@ -1047,6 +1082,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         DeviceEventEmitter.emit('pause-youtube-player');
         const localIndex = targetIndex - nativeQueueBaseIndexRef.current;
         const alreadyLoaded =
+          nativeQueueMatchesTracks(
+            tracks,
+            nativeQueueBaseIndexRef.current,
+            nativeQueueTrackCountRef.current,
+            preparedQueueTrackIdsRef.current
+          ) &&
           localIndex >= 0 &&
           localIndex < NATIVE_QUEUE_WINDOW_SIZE &&
           localIndex < nativeQueueTrackCountRef.current &&
@@ -1153,6 +1194,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         targetIdx = 0;
       }
 
+      // Invalidate any look-ahead batch built from the previous logical queue.
+      nativeQueueRevisionRef.current += 1;
+      queueRef.current = finalQueue;
       setQueue(finalQueue);
       queueIndexRef.current = targetIdx;
       setQueueIndex(targetIdx);
@@ -1255,6 +1299,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const pauseForExternalPlayback = useCallback(() => {
     if (status.playing) {
       player.pause();
+    }
+    if (lockScreenControlsActiveRef.current) {
+      try {
+        player.clearLockScreenControls?.();
+      } catch {
+        // Lock screen API is only active in native builds.
+      }
+      lockScreenControlsActiveRef.current = false;
+      lastLockScreenPayloadKeyRef.current = null;
     }
   }, [player, status.playing]);
 
@@ -1361,39 +1414,74 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   // Queue operations
   const addToQueue = useCallback(
     (track: Track) => {
-      if (queue.length === 0) {
+      const activeQueue = queueRef.current;
+      if (activeQueue.length === 0) {
         playTrack(track, [track]);
         return;
       }
       trackStartGenerationRef.current += 1;
-      setQueue((prev) => [...prev, track]);
+      nativeQueueRevisionRef.current += 1;
+      const nextQueue = [...activeQueue, track];
+      queueRef.current = nextQueue;
+      setQueue(nextQueue);
+      prefetchNativeQueue(nextQueue);
     },
-    [playTrack, queue.length]
+    [playTrack, prefetchNativeQueue]
   );
 
   const playNextInQueue = useCallback(
     (track: Track) => {
-      if (queue.length === 0 || queueIndex < 0) {
+      const activeQueue = queueRef.current;
+      const currentIndex = queueIndexRef.current >= 0 ? queueIndexRef.current : queueIndex;
+      if (activeQueue.length === 0 || currentIndex < 0) {
         playTrack(track, [track]);
         return;
       }
-      setQueue((prev) => {
-        const next = [...prev];
-        next.splice(queueIndex + 1, 0, track);
-        trackStartGenerationRef.current += 1;
-        return next;
-      });
+      const insertionIndex = Math.min(currentIndex + 1, activeQueue.length);
+      const nextQueue = [...activeQueue];
+      nextQueue.splice(insertionIndex, 0, track);
+
+      // The lock-screen buttons navigate the native queue directly. Insert
+      // this item there too, otherwise Android can play the old next song while
+      // React displays the new logical queue.
+      const nativeBaseIndex = nativeQueueBaseIndexRef.current;
+      const nativeInsertIndex = insertionIndex - nativeBaseIndex;
+      const nativeQueueAligned = nativeQueueMatchesTracks(
+        activeQueue,
+        nativeBaseIndex,
+        nativeQueueTrackCountRef.current,
+        preparedQueueTrackIdsRef.current
+      );
+
+      trackStartGenerationRef.current += 1;
+      nativeQueueRevisionRef.current += 1;
+      if (
+        nativeQueueAligned &&
+        nativeInsertIndex >= 0 &&
+        nativeInsertIndex <= nativeQueueTrackCountRef.current
+      ) {
+        const uri = resolvedTrackUrisRef.current.get(track.id) ?? track.uri;
+        player.insert({ uri, name: track.title }, nativeInsertIndex);
+        preparedQueueTrackIdsRef.current?.splice(nativeInsertIndex, 0, track.id);
+        nativeQueueTrackCountRef.current += 1;
+      }
+
+      queueRef.current = nextQueue;
+      setQueue(nextQueue);
+      prefetchNativeQueue(nextQueue);
     },
-    [playTrack, queue.length, queueIndex]
+    [playTrack, player, prefetchNativeQueue, queueIndex]
   );
 
   const removeFromQueue = useCallback(
     (index: number) => {
+      const currentIndex = queueIndexRef.current >= 0 ? queueIndexRef.current : queueIndex;
       setQueue((prev) => {
         if (index < 0 || index >= prev.length) return prev;
         const copy = [...prev];
         copy.splice(index, 1);
         trackStartGenerationRef.current += 1;
+        nativeQueueRevisionRef.current += 1;
         const localIndex = index - nativeQueueBaseIndexRef.current;
         if (localIndex >= 0 && localIndex < nativeQueueTrackCountRef.current) {
           player.remove(localIndex);
@@ -1402,10 +1490,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         } else if (index < nativeQueueBaseIndexRef.current) {
           nativeQueueBaseIndexRef.current -= 1;
         }
-        if (index < queueIndex) {
-          queueIndexRef.current = Math.max(0, queueIndexRef.current - 1);
+        queueRef.current = copy;
+        if (index < currentIndex) {
+          queueIndexRef.current = Math.max(0, currentIndex - 1);
           setQueueIndex(queueIndexRef.current);
-        } else if (index === queueIndex) {
+          prefetchNativeQueue(copy);
+        } else if (index === currentIndex) {
           if (copy.length === 0) {
             setQueueIndex(-1);
             queueIndexRef.current = -1;
@@ -1419,14 +1509,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             queueIndexRef.current = clampedIdx;
             startTrackInternal(copy, clampedIdx);
           }
+        } else {
+          prefetchNativeQueue(copy);
         }
         return copy;
       });
     },
-    [player, queueIndex, startTrackInternal]
+    [player, prefetchNativeQueue, queueIndex, startTrackInternal]
   );
 
   const clearQueue = useCallback(() => {
+    nativeQueueRevisionRef.current += 1;
+    pendingNativePrefetchTracksRef.current = null;
     if (currentTrack) {
       const resumeAfterQueueReset = status.playing;
       setQueue([currentTrack]);

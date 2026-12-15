@@ -3,8 +3,8 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Image,
   ListRenderItemInfo,
-  Modal,
   Platform,
   StyleSheet,
   Text,
@@ -22,7 +22,7 @@ import { AccountAvatarButton } from '../components/AccountAvatarButton';
 import { TrackActionsModal } from '../components/TrackActionsModal';
 import { TrackRow } from '../components/TrackRow';
 
-type LibraryFilter = 'all' | 'favorites' | 'recent' | 'imported';
+type LibraryFilter = 'all' | 'favorites' | 'recent';
 type SortOrder = 'modified' | 'alpha';
 
 const trackKeyExtractor = (track: Track) => track.id;
@@ -41,7 +41,6 @@ export function LibraryScreen() {
   const { accentColor, displayName, appPrefs } = useAuth();
   const {
     allTracks,
-    importedTracks,
     favoriteIds,
     recentIds,
     currentTrack,
@@ -52,10 +51,11 @@ export function LibraryScreen() {
     scanDeviceAudio,
     importFolderAudio,
     importAudioFiles,
-    addDirectAudioUrl,
     playTrack,
     toggleFavorite,
     prefetchTrackMetadata,
+    shuffle,
+    toggleShuffle,
   } = usePlayer();
 
   const [search, setSearch] = useState('');
@@ -63,14 +63,12 @@ export function LibraryScreen() {
   const [sortBy, setSortBy] = useState<SortOrder>('modified');
   const [showSortMenu, setShowSortMenu] = useState(false);
   const [selectedTrack, setSelectedTrack] = useState<Track | null>(null);
-  const [showUrlModal, setShowUrlModal] = useState(false);
-  const [urlInput, setUrlInput] = useState('');
-  const [titleInput, setTitleInput] = useState('');
-  const [artistInput, setArtistInput] = useState('');
   const prefetchMetadataRef = useRef(prefetchTrackMetadata);
   prefetchMetadataRef.current = prefetchTrackMetadata;
 
   const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const librarySizeScale =
+    appPrefs.interfaceSize === 'small' ? 0.82 : appPrefs.interfaceSize === 'large' ? 1.25 : 1;
 
   // These callbacks stay stable while playback position updates every few
   // hundred milliseconds, so the large music list does not redraw needlessly.
@@ -96,8 +94,6 @@ export function LibraryScreen() {
       base = recentIds
         .map((id) => map.get(id))
         .filter((t): t is Track => Boolean(t));
-    } else if (filter === 'imported') {
-      base = importedTracks;
     }
 
     const q = search.trim().toLowerCase();
@@ -110,6 +106,11 @@ export function LibraryScreen() {
             t.album.toLowerCase().includes(q)
         );
 
+    // Recientes stays in listen order. Date and A–Z apply to the other filters.
+    if (filter === 'recent') {
+      return matched;
+    }
+
     return [...matched].sort((a, b) => {
       if (sortBy === 'alpha') {
         return compareTrackTitles(a, b);
@@ -119,7 +120,7 @@ export function LibraryScreen() {
       }
       return compareTrackTitles(a, b);
     });
-  }, [allTracks, favoriteIdSet, filter, importedTracks, recentIds, search, sortBy]);
+  }, [allTracks, favoriteIdSet, filter, recentIds, search, sortBy]);
 
   const filteredTracksRef = useRef(filteredTracks);
   filteredTracksRef.current = filteredTracks;
@@ -182,21 +183,6 @@ export function LibraryScreen() {
     }
   };
 
-  const handleAddUrl = async () => {
-    const ok = await addDirectAudioUrl(urlInput, titleInput, artistInput);
-    if (!ok) {
-      Alert.alert(
-        'URL inválida',
-        'Ingresa un enlace directo de audio válido que empiece por http:// o https://'
-      );
-      return;
-    }
-    setUrlInput('');
-    setTitleInput('');
-    setArtistInput('');
-    setShowUrlModal(false);
-  };
-
   const handlePlayAll = () => {
     if (filteredTracks.length === 0) return;
     playTrack(filteredTracks[0], filteredTracks);
@@ -204,9 +190,16 @@ export function LibraryScreen() {
 
   const handleShufflePlay = () => {
     if (filteredTracks.length === 0) return;
-    const randomTrack =
-      filteredTracks[Math.floor(Math.random() * filteredTracks.length)];
-    playTrack(randomTrack, filteredTracks);
+    // The queue itself is shuffled, so the lock-screen next button follows the mix.
+    if (shuffle) toggleShuffle();
+    const shuffled = [...filteredTracks];
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const current = shuffled[i];
+      shuffled[i] = shuffled[j];
+      shuffled[j] = current;
+    }
+    playTrack(shuffled[0], shuffled);
   };
 
   const renderTrackItem = useCallback(
@@ -217,6 +210,7 @@ export function LibraryScreen() {
         isPlaying={isPlaying}
         isFavorite={favoriteIdSet.has(item.id)}
         accentColor={accentColor}
+        sizeScale={librarySizeScale}
         onPressTrack={handlePressTrack}
         onToggleFavoriteId={handleToggleFavoriteId}
         onMoreTrack={handleMoreTrack}
@@ -226,6 +220,7 @@ export function LibraryScreen() {
       accentColor,
       currentTrack?.id,
       favoriteIdSet,
+      librarySizeScale,
       handleMoreTrack,
       handlePressTrack,
       handleToggleFavoriteId,
@@ -239,13 +234,19 @@ export function LibraryScreen() {
       <LinearGradient
         colors={[`${accentColor}12`, 'rgba(157, 78, 221, 0.04)', 'transparent']}
         locations={[0, 0.55, 1]}
-        style={styles.hero}
+        style={[styles.hero, { borderColor: `${accentColor}28` }]}
       >
         <View style={styles.headerRow}>
           <View style={{ flex: 1, paddingRight: 8 }}>
             <View style={[styles.brandPill, { borderColor: `${accentColor}44`, backgroundColor: `${accentColor}16` }]}>
+              <Image
+                source={require('../../assets/icon.png')}
+                style={styles.brandIcon}
+                resizeMode="cover"
+                accessible={false}
+              />
               <View style={[styles.brandDot, { backgroundColor: accentColor }]} />
-              <Text style={[styles.brand, { color: accentColor }]}>
+              <Text style={[styles.brand, { color: accentColor }]} numberOfLines={1}>
                 {appPrefs.showGreeting
                   ? `JHYANX.MP3 • HOLA, ${displayName.toUpperCase()}`
                   : 'JHYANX.MP3'}
@@ -254,28 +255,6 @@ export function LibraryScreen() {
             <Text style={styles.heading}>Tu Música</Text>
           </View>
           <View style={styles.headerActions}>
-            <TouchableOpacity
-              style={styles.iconActionBtn}
-              onPress={() => scanDeviceAudio(true)}
-            >
-              {isScanning ? (
-                <ActivityIndicator size="small" color={accentColor} />
-              ) : (
-                <Ionicons name="refresh" size={18} color={accentColor} />
-              )}
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.iconActionBtn}
-              onPress={handleImportFiles}
-            >
-              <Ionicons name="document-attach-outline" size={18} color={COLORS.text} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.iconActionBtn}
-              onPress={() => setShowUrlModal(true)}
-            >
-              <Ionicons name="link" size={18} color={COLORS.magenta} />
-            </TouchableOpacity>
             <AccountAvatarButton />
           </View>
         </View>
@@ -323,20 +302,44 @@ export function LibraryScreen() {
 
           <View style={styles.playbackActions}>
             <TouchableOpacity
-              style={styles.secondaryAction}
+              style={styles.iconOnlyAction}
+              onPress={() => scanDeviceAudio(true)}
+              disabled={isScanning}
+              accessibilityRole="button"
+              accessibilityLabel="Actualizar biblioteca"
+            >
+              {isScanning ? (
+                <ActivityIndicator size="small" color={accentColor} />
+              ) : (
+                <Ionicons name="refresh" size={15} color={accentColor} />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.iconOnlyAction}
               onPress={handlePlayAll}
               disabled={filteredTracks.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Reproducir canciones"
             >
-              <Ionicons name="play" size={15} color={accentColor} />
-              <Text style={styles.secondaryActionText}>Reproducir</Text>
+              <Ionicons
+                name="play"
+                size={15}
+                color={filteredTracks.length === 0 ? COLORS.textMuted : accentColor}
+              />
             </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.iconOnlyAction}
               onPress={handleShufflePlay}
               disabled={filteredTracks.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Reproducir en aleatorio"
             >
-              <Ionicons name="shuffle" size={17} color={COLORS.magenta} />
+              <Ionicons
+                name="shuffle"
+                size={16}
+                color={filteredTracks.length === 0 ? COLORS.textMuted : COLORS.magenta}
+              />
             </TouchableOpacity>
           </View>
         </View>
@@ -408,7 +411,6 @@ export function LibraryScreen() {
               { id: 'all', label: `Todas (${allTracks.length})` },
               { id: 'favorites', label: `Favoritas (${favoriteIds.length})` },
               { id: 'recent', label: 'Recientes' },
-              { id: 'imported', label: `Importadas (${importedTracks.length})` },
             ] as const
           ).map((chip) => {
             const active = filter === chip.id;
@@ -471,7 +473,7 @@ export function LibraryScreen() {
                 ? 'En Expo Go puedes usar el botón de abajo o ir a tu Perfil -> Importar MP3 para elegir tu carpeta de Música o Descargas.'
                 : permissionStatus !== 'granted' && filter === 'all'
                   ? 'Concede permiso de audio para cargar automáticamente todos tus MP3 del celular, o importa una carpeta desde tu Perfil.'
-                  : 'Abre tu Perfil (arriba a la derecha) -> Importar MP3 o usa el botón de enlace para agregar música.'}
+                  : 'Abre tu Perfil (arriba a la derecha) -> Importar MP3 para agregar música a tu biblioteca.'}
             </Text>
             {permissionStatus === 'expo-go-restricted' && filter === 'all' ? (
               <TouchableOpacity
@@ -499,58 +501,6 @@ export function LibraryScreen() {
         onClose={() => setSelectedTrack(null)}
       />
 
-      {/* Modal Add Direct Audio URL */}
-      <Modal
-        visible={showUrlModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowUrlModal(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Agregar URL de audio o radio</Text>
-            <Text style={styles.modalSub}>
-              Pega un enlace directo a un MP3/AAC/stream online (para YouTube usa su sección).
-            </Text>
-
-            <TextInput
-              style={styles.modalInput}
-              placeholder="https://ejemplo.com/cancion.mp3"
-              placeholderTextColor={COLORS.textMuted}
-              autoCapitalize="none"
-              keyboardType="url"
-              value={urlInput}
-              onChangeText={setUrlInput}
-            />
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Título (opcional)"
-              placeholderTextColor={COLORS.textMuted}
-              value={titleInput}
-              onChangeText={setTitleInput}
-            />
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Artista (opcional)"
-              placeholderTextColor={COLORS.textMuted}
-              value={artistInput}
-              onChangeText={setArtistInput}
-            />
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={styles.modalCancel}
-                onPress={() => setShowUrlModal(false)}
-              >
-                <Text style={styles.modalCancelText}>Cancelar</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.modalConfirm} onPress={handleAddUrl}>
-                <Text style={styles.modalConfirmText}>Agregar</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
@@ -561,106 +511,110 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
   },
   hero: {
-    paddingHorizontal: 16,
+    marginHorizontal: 8,
+    marginTop: 6,
+    paddingHorizontal: 10,
     paddingTop: 8,
-    paddingBottom: 12,
+    paddingBottom: 8,
+    borderWidth: 1,
+    borderRadius: 18,
+    overflow: 'hidden',
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 14,
+    marginBottom: 8,
   },
   brandPill: {
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
     borderRadius: 999,
     borderWidth: 1,
-    marginBottom: 5,
+    marginBottom: 2,
   },
   brandDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
+  brandIcon: {
+    width: 14,
+    height: 14,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+  },
   brand: {
     color: COLORS.cyan,
-    fontSize: 10.5,
+    fontSize: 8.5,
     fontWeight: '800',
-    letterSpacing: 1.4,
+    letterSpacing: 1.1,
+    flexShrink: 1,
   },
   heading: {
     color: COLORS.text,
-    fontSize: 28,
+    fontSize: 21,
     fontWeight: '900',
-    letterSpacing: -0.6,
+    letterSpacing: -0.3,
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
   },
-  iconActionBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(19, 21, 36, 0.85)',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(19, 21, 36, 0.85)',
-    borderRadius: 16,
-    paddingHorizontal: 13,
-    paddingVertical: 10,
+    borderRadius: 13,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderWidth: 1,
     borderColor: COLORS.border,
-    gap: 9,
+    gap: 7,
   },
   searchInput: {
     flex: 1,
     color: COLORS.text,
-    fontSize: 14,
+    fontSize: 12,
     paddingVertical: 0,
   },
   quickRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-    marginTop: 12,
+    gap: 6,
+    marginTop: 7,
   },
   sortTrigger: {
+    flex: 1,
     flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
     backgroundColor: 'rgba(19, 21, 36, 0.9)',
     borderWidth: 1,
     borderRadius: 12,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 6,
   },
   sortTriggerText: {
     color: COLORS.textSecondary,
-    fontSize: 12.5,
+    fontSize: 10.5,
     fontWeight: '600',
   },
   playbackActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 5,
   },
   sortDropdown: {
-    marginTop: 8,
+    marginTop: 7,
     borderRadius: 14,
     backgroundColor: 'rgba(14, 16, 28, 0.96)',
     borderWidth: 1,
@@ -681,58 +635,34 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '500',
   },
-  secondaryAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(19, 21, 36, 0.9)',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
   iconOnlyAction: {
-    width: 36,
-    height: 36,
+    width: 32,
+    height: 32,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(19, 21, 36, 0.9)',
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 12,
-  },
-  secondaryActionText: {
-    color: COLORS.text,
-    fontSize: 12.5,
-    fontWeight: '700',
+    borderRadius: 11,
   },
   filterRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 7,
-    marginTop: 12,
+    gap: 6,
+    marginTop: 8,
   },
   filterChip: {
-    paddingHorizontal: 13,
-    paddingVertical: 6.5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 20,
     backgroundColor: 'rgba(19, 21, 36, 0.78)',
     borderWidth: 1,
     borderColor: COLORS.border,
   },
-  filterChipActive: {
-    backgroundColor: COLORS.cyanSoft,
-    borderColor: COLORS.cyan,
-  },
   filterChipText: {
     color: COLORS.textSecondary,
-    fontSize: 12.5,
+    fontSize: 11,
     fontWeight: '600',
-  },
-  filterChipTextActive: {
-    color: COLORS.cyan,
   },
   bannerError: {
     marginHorizontal: 16,
@@ -748,7 +678,8 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
   },
   listContent: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
+    paddingTop: 6,
     paddingBottom: 24,
   },
   emptyCard: {
@@ -787,64 +718,5 @@ const styles = StyleSheet.create({
     color: '#07070D',
     fontSize: 14,
     fontWeight: '800',
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.72)',
-    justifyContent: 'center',
-    paddingHorizontal: 22,
-  },
-  modalCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 22,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: COLORS.borderGlow,
-    gap: 10,
-  },
-  modalTitle: {
-    color: COLORS.text,
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  modalSub: {
-    color: COLORS.textSecondary,
-    fontSize: 12.5,
-    lineHeight: 18,
-  },
-  modalInput: {
-    backgroundColor: COLORS.bgElevated,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: COLORS.text,
-    fontSize: 14,
-  },
-  modalActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 6,
-  },
-  modalCancel: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 12,
-  },
-  modalCancelText: {
-    color: COLORS.textSecondary,
-    fontWeight: '600',
-  },
-  modalConfirm: {
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 12,
-    backgroundColor: COLORS.magenta,
-  },
-  modalConfirmText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
   },
 });

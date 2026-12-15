@@ -74,6 +74,7 @@ export const ACCENT_THEMES: { id: AccentThemeId; label: string; color: string }[
 ];
 
 export type AccentMode = 'loop' | 'static';
+export type InterfaceSize = 'small' | 'medium' | 'large';
 
 export interface AppPreferences {
   accentMode: AccentMode;
@@ -81,6 +82,7 @@ export interface AppPreferences {
   customDisplayName: string;
   showGreeting: boolean;
   defaultPlaybackRate: number;
+  interfaceSize: InterfaceSize;
 }
 
 const DEFAULT_APP_PREFS: AppPreferences = {
@@ -89,6 +91,7 @@ const DEFAULT_APP_PREFS: AppPreferences = {
   customDisplayName: '',
   showGreeting: true,
   defaultPlaybackRate: 1.0,
+  interfaceSize: 'medium',
 };
 
 function lerpHexColor(hexA: string, hexB: string, t: number): string {

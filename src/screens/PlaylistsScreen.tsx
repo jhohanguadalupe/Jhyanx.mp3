@@ -28,7 +28,9 @@ export function PlaylistsScreen({
 }: {
   initialSection?: SubView;
 }) {
-  const { accentColor } = useAuth();
+  const { accentColor, appPrefs } = useAuth();
+  const trackSizeScale =
+    appPrefs.interfaceSize === 'small' ? 0.82 : appPrefs.interfaceSize === 'large' ? 1.25 : 1;
   const {
     allTracks,
     playlists,
@@ -306,6 +308,7 @@ export function PlaylistsScreen({
                     isPlaying={isPlaying}
                     isFavorite={isFavorite(item.id)}
                     accentColor={accentColor}
+                    sizeScale={trackSizeScale}
                     onPress={() => playTrack(item, activePlaylistTracks)}
                     onToggleFavorite={() => toggleFavorite(item.id)}
                     onMorePress={() => setSelectedTrack(item)}
