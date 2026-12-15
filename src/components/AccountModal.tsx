@@ -1,854 +1,651 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  Alert,
-  Image,
-  Linking,
-  Modal,
-  Platform,
-  ScrollView,
-  Share,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { ACCENT_THEMES, useAuth } from '../context/AuthContext';
+  CheckCircle,
+  FolderOpen,
+  Globe,
+  LogOut,
+  Palette,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
+import { ACCENT_THEMES } from '../constants/themes';
+import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
-import { GoogleSignInButton } from './OAuthButtons';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5];
 
 export function AccountModal() {
   const {
     googleWebClientId,
-    googleAndroidClientId,
     googleAccessToken,
     googleProfile,
     youtubePlaylists,
     youtubeLikedVideos,
-    youtubeSubscriptions,
-    hiddenYouTubeChannelIds,
     youtubeError,
-    saveOAuthClientIds,
+    saveGoogleWebClientId,
+    signInWithGoogle,
     refreshYouTubePreferences,
     signOutGoogle,
-
     appPrefs,
     accentColor,
     secondaryAccentColor,
     displayName,
     updateAppPrefs,
-
     isAccountModalOpen,
     closeAccountModal,
-    openFollowedChannels,
-    redirectUriPreview,
   } = useAuth();
 
   const {
     allTracks,
-    favoriteIds,
-    playlists,
-    lyricsMap,
-    onlineBookmarks,
-    isScanning,
-    scanDeviceAudio,
-    importFolderAudio,
-    importAudioFiles,
+    libraryFolderName,
+    canUseDirectoryHandle,
+    excludedCount,
+    restoreExcludedTracks,
+    requestDirectoryAccess,
+    scanAudioFiles,
+    clearLibrary,
     setPlaybackRate,
   } = usePlayer();
 
-  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const [draftGoogleWeb, setDraftGoogleWeb] = useState(googleWebClientId);
-  const [draftGoogleAndroid, setDraftGoogleAndroid] = useState(googleAndroidClientId);
   const [draftName, setDraftName] = useState(appPrefs.customDisplayName);
-  const [showDeveloperKeys, setShowDeveloperKeys] = useState(false);
-  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
-  const [showWebsiteToast, setShowWebsiteToast] = useState(false);
+  const [draftClientId, setDraftClientId] = useState(googleWebClientId);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const folderSwitchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isAccountModalOpen) {
-      setDraftGoogleWeb(googleWebClientId);
-      setDraftGoogleAndroid(googleAndroidClientId);
       setDraftName(appPrefs.customDisplayName);
-      setInlineNotice(null);
+      setDraftClientId(googleWebClientId);
+      setNotice(null);
+      setConfirmClear(false);
     }
-  }, [
-    appPrefs.customDisplayName,
-    googleAndroidClientId,
-    googleWebClientId,
-    isAccountModalOpen,
-  ]);
+  }, [appPrefs.customDisplayName, googleWebClientId, isAccountModalOpen]);
 
-  useEffect(() => {
-    if (!isAccountModalOpen) {
-      setShowWebsiteToast(false);
-      return;
-    }
+  if (!isAccountModalOpen) return null;
 
-    setShowWebsiteToast(true);
-    const timer = setTimeout(() => setShowWebsiteToast(false), 6500);
-    return () => clearTimeout(timer);
-  }, [isAccountModalOpen]);
-
-  const openDeveloperKeys = () => {
-    setShowDeveloperKeys(true);
-    setTimeout(() => {
-      scrollRef.current?.scrollToEnd({ animated: true });
-    }, 120);
-  };
-
-  const handleSaveName = async () => {
-    await updateAppPrefs({ customDisplayName: draftName.trim() });
-    setInlineNotice('Tu nombre personalizado fue actualizado.');
-  };
-
-  const openPersonalPage = () => {
-    Linking.openURL('https://jhohanguadalupe.pages.dev/').catch(() => {});
-  };
-
-  const handleSaveKeys = async () => {
-    await saveOAuthClientIds({
-      googleWebClientId: draftGoogleWeb,
-      googleAndroidClientId: draftGoogleAndroid,
-    });
-    if (Platform.OS === 'web' && !draftGoogleWeb.trim() && draftGoogleAndroid.trim()) {
-      setInlineNotice(
-        'Ojo: estás en navegador PC. Pega tu ID en el campo "Google Web Client ID (PC)".'
-      );
-      return;
-    }
-    setInlineNotice('Client IDs guardados. Ahora toca "Iniciar sesión con Google" arriba.');
-    setTimeout(() => {
-      scrollRef.current?.scrollTo({ y: 0, animated: true });
-    }, 120);
-  };
-
-  const handleImportMp3Folder = async () => {
-    if (Platform.OS === 'web') {
-      await handleImportLooseMp3Files();
-      return;
-    }
-    try {
-      const { imported, totalFound, canceled } = await importFolderAudio();
-      if (canceled) return;
-      if (totalFound === 0) {
-        setInlineNotice('No se encontraron audios MP3/M4A/FLAC en esa carpeta.');
-        Alert.alert(
-          'Sin audios encontrados',
-          'No se encontraron archivos MP3, M4A, FLAC o WAV en esa carpeta. Prueba con Music o Download.'
-        );
-      } else if (imported === 0) {
-        setInlineNotice(`Las ${totalFound} canciones encontradas ya estaban cargadas.`);
-      } else {
-        setInlineNotice(`Se importaron ${imported} canción(es) MP3 a tu biblioteca.`);
-      }
-    } catch {
-      Alert.alert(
-        'No se pudo abrir la carpeta',
-        'Asegúrate de conceder permiso a la carpeta o prueba importar archivos sueltos.'
-      );
-    }
-  };
-
-  const handleImportLooseMp3Files = async () => {
-    try {
-      const count = await importAudioFiles();
-      if (count > 0) {
-        setInlineNotice(`Se agregaron ${count} archivo(s) de audio a tu biblioteca.`);
-      }
-    } catch {
-      Alert.alert('Error', 'No se pudieron importar los archivos seleccionados.');
-    }
-  };
-
-  const handleScanAllDeviceMusic = async () => {
-    await scanDeviceAudio(true);
-    setInlineNotice('Escaneo de música del dispositivo completado.');
-  };
-
-  const handleShareBackup = async () => {
-    const payload = {
-      app: 'Jhyanx.mp3',
-      exportedAt: new Date().toISOString(),
-      account: googleProfile?.email || 'local',
-      appPrefs,
-      favoriteIds,
-      playlists,
-      onlineBookmarks,
-      lyricsCount: Object.keys(lyricsMap).length,
-    };
-    try {
-      await Share.share({
-        title: 'Respaldo Jhyanx.mp3',
-        message: JSON.stringify(payload, null, 2),
+  const handleChangeFolder = () => {
+    if (canUseDirectoryHandle) {
+      void requestDirectoryAccess().then((res) => {
+        if (res === 'fallback') {
+          folderSwitchInputRef.current?.click();
+        } else if (res === 'granted') {
+          setNotice('Carpeta de música actualizada.');
+        }
       });
-    } catch {
-      Alert.alert('Error', 'No se pudo compartir el respaldo.');
+      return;
     }
+    folderSwitchInputRef.current?.click();
   };
 
   return (
-    <Modal
-      visible={isAccountModalOpen}
-      transparent
-      animationType="slide"
-      onRequestClose={closeAccountModal}
-    >
-      <View style={styles.backdrop}>
-        <View style={[styles.sheet, { borderColor: accentColor }]}>
-          <View style={styles.header}>
-            <Text style={styles.headerTitle}>Cuenta y Preferencias</Text>
-            <TouchableOpacity onPress={closeAccountModal} style={styles.closeBtn}>
-              <Ionicons name="close" size={24} color={COLORS.text} />
-            </TouchableOpacity>
-          </View>
+    <div className="modal-backdrop modal-backdrop-sheet" onClick={closeAccountModal}>
+      <div
+        className="sheet-card"
+        style={{ borderColor: accentColor }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <img
+              src="/icon.png"
+              alt="Jhyanx.mp3"
+              style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover' }}
+            />
+            <span style={{ fontSize: 19, fontWeight: 800 }}>Cuenta y Preferencias</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <PWAInstallButton compact />
+            <button type="button" onClick={closeAccountModal}>
+              <X size={22} color={COLORS.text} />
+            </button>
+          </div>
+        </div>
 
-          {inlineNotice ? (
-            <View style={[styles.noticeBanner, { borderColor: accentColor }]}>
-              <Ionicons name="checkmark-circle" size={18} color={accentColor} />
-              <Text style={styles.noticeText}>{inlineNotice}</Text>
-            </View>
-          ) : null}
-          {showWebsiteToast ? (
-            <TouchableOpacity
-              style={[styles.websiteToast, { borderColor: `${accentColor}66` }]}
-              onPress={openPersonalPage}
-              accessibilityRole="link"
-              accessibilityLabel="Abrir mi página personal"
+        {notice ? (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              background: COLORS.bgElevated,
+              borderRadius: 12,
+              padding: '9px 12px',
+              marginBottom: 12,
+              border: `1px solid ${accentColor}`,
+            }}
+          >
+            <CheckCircle size={17} color={accentColor} />
+            <span style={{ fontSize: 12.5, fontWeight: 600 }}>{notice}</span>
+          </div>
+        ) : null}
+
+        {/* Profile Hero */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            background: COLORS.bgElevated,
+            borderRadius: 16,
+            padding: 12,
+            marginBottom: 12,
+            border: `1px solid ${COLORS.border}`,
+          }}
+        >
+          {googleProfile?.picture ? (
+            <img
+              src={googleProfile.picture}
+              alt={googleProfile.name}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 26,
+                border: `2px solid ${accentColor}`,
+                objectFit: 'cover',
+              }}
+            />
+          ) : (
+            <div
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 26,
+                border: `1.5px solid ${accentColor}`,
+                background: COLORS.surfaceHighlight,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
             >
-              <Ionicons name="globe-outline" size={15} color={accentColor} />
-              <Text style={styles.websiteToastText}>Mi página personal</Text>
-              <Ionicons name="open-outline" size={14} color={accentColor} />
-            </TouchableOpacity>
-          ) : null}
+              <User size={26} color={accentColor} />
+            </div>
+          )}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 17, fontWeight: 800 }}>{displayName}</div>
+            <div style={{ color: COLORS.textSecondary, fontSize: 12.5 }}>
+              {googleProfile?.email || 'Sesión local (conecta Google para sincronizar YouTube)'}
+            </div>
+          </div>
+        </div>
 
-          <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false}>
-            {/* Profile Hero */}
-            <View style={styles.profileCard}>
-              {googleProfile?.picture ? (
-                <Image
-                  source={{ uri: googleProfile.picture }}
-                  style={[styles.avatar, { borderColor: accentColor }]}
-                />
-              ) : (
-                <View style={[styles.avatarFallback, { borderColor: accentColor }]}>
-                  <Ionicons name="person" size={28} color={accentColor} />
-                </View>
-              )}
-              <View style={{ flex: 1 }}>
-                <Text style={styles.profileName}>{displayName}</Text>
-                <Text style={styles.profileSub}>
-                  {googleProfile?.email ||
-                    'Sesión local (inicia con Google para perfil y YouTube)'}
-                </Text>
-              </View>
-            </View>
+        {/* Google / YouTube Section */}
+        <div
+          style={{
+            background: COLORS.bgElevated,
+            borderRadius: 16,
+            padding: 14,
+            marginBottom: 12,
+            border: `1px solid ${COLORS.border}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <Globe size={17} color={accentColor} />
+            <span style={{ fontSize: 15, fontWeight: 700 }}>Cuenta Google & YouTube</span>
+          </div>
 
-            <TouchableOpacity
-              style={styles.websiteRow}
-              onPress={openPersonalPage}
-              accessibilityRole="link"
-              accessibilityLabel="Abrir mi página personal, jhohanguadalupe.pages.dev"
-              activeOpacity={0.78}
-            >
-              <Ionicons name="globe-outline" size={17} color={COLORS.textMuted} />
-              <Text style={styles.websiteRowText}>jhohanguadalupe.pages.dev</Text>
-              <Ionicons name="open-outline" size={15} color={COLORS.textMuted} />
-            </TouchableOpacity>
-
-            {/* Google Account Section */}
-            <View style={styles.sectionCard}>
-              <View style={styles.sectionTitleRow}>
-                <Ionicons name="logo-google" size={18} color="#FFFFFF" />
-                <Text style={styles.sectionTitle}>Cuenta Google & YouTube</Text>
-              </View>
-
-              {googleAccessToken ? (
-                <>
-                  <Text style={styles.statusGood}>
-                    Conectado • {youtubePlaylists.length} playlists •{' '}
-                    {youtubeLikedVideos.length} Me gusta
-                  </Text>
-                  <View style={styles.btnRow}>
-                    <TouchableOpacity
-                      style={styles.smallBtn}
-                      onPress={refreshYouTubePreferences}
-                    >
-                      <Ionicons name="refresh" size={16} color={accentColor} />
-                      <Text style={[styles.smallBtnText, { color: accentColor }]}>
-                        Actualizar
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.smallBtn, styles.dangerBtn]}
-                      onPress={signOutGoogle}
-                    >
-                      <Ionicons name="log-out-outline" size={16} color={COLORS.red} />
-                      <Text style={[styles.smallBtnText, { color: COLORS.red }]}>
-                        Cerrar sesión
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.sectionSub}>
-                    Inicia sesión con Google para sincronizar tus preferencias de la app y cargar tus playlists y Me gusta de YouTube.
-                  </Text>
-                  {youtubeError ? (
-                    <Text style={styles.errorText}>{youtubeError}</Text>
-                  ) : null}
-                  <GoogleSignInButton />
-                </>
-              )}
-            </View>
-
-            <TouchableOpacity
-              style={styles.channelManageRow}
-              onPress={openFollowedChannels}
-              accessibilityRole="button"
-              accessibilityLabel="Administrar artistas y canales que sigues"
-            >
-              <View style={styles.channelManageIcon}>
-                <Ionicons name="people-outline" size={17} color={accentColor} />
-              </View>
-              <View style={styles.channelManageCopy}>
-                <Text style={styles.channelManageTitle}>Canales y artistas</Text>
-                <Text style={styles.channelManageSubtitle}>
-                  {youtubeSubscriptions.length} seguidos • {hiddenYouTubeChannelIds.length} ocultos
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
-            </TouchableOpacity>
-
-            {/* App Customization */}
-            <View style={styles.sectionCard}>
-              <View style={styles.sectionTitleRow}>
-                <Ionicons name="color-palette" size={18} color={accentColor} />
-                <Text style={styles.sectionTitle}>Personalización de la App</Text>
-              </View>
-
-              <Text style={styles.fieldLabel}>Estilo de color</Text>
-              <View style={styles.modeRow}>
-                <TouchableOpacity
-                  style={[
-                    styles.modeCard,
-                    appPrefs.accentMode === 'loop' && {
-                      borderColor: accentColor,
-                      backgroundColor: 'rgba(255,255,255,0.07)',
-                    },
-                  ]}
-                  onPress={() => updateAppPrefs({ accentMode: 'loop' })}
+          {googleAccessToken ? (
+            <>
+              <div style={{ color: COLORS.green, fontSize: 12.5, fontWeight: 600, marginBottom: 10 }}>
+                Conectado • {youtubePlaylists.length} playlists • {youtubeLikedVideos.length} Me gusta
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => void refreshYouTubePreferences()}
+                  style={{
+                    flex: 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '9px 12px',
+                    borderRadius: 11,
+                    border: `1px solid ${accentColor}55`,
+                    color: accentColor,
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
                 >
-                  <View style={styles.modeDotsPair}>
-                    <View style={[styles.themeDot, { backgroundColor: accentColor }]} />
-                    <View
-                      style={[
-                        styles.themeDot,
-                        { backgroundColor: secondaryAccentColor, marginLeft: -4 },
-                      ]}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.modeTitle}>Bucle de colores</Text>
-                    <Text style={styles.modeSub}>Transición suave</Text>
-                  </View>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[
-                    styles.modeCard,
-                    appPrefs.accentMode === 'static' && {
-                      borderColor: accentColor,
-                      backgroundColor: 'rgba(255,255,255,0.07)',
-                    },
-                  ]}
-                  onPress={() => updateAppPrefs({ accentMode: 'static' })}
+                  <RefreshCw size={15} />
+                  Actualizar
+                </button>
+                <button
+                  type="button"
+                  onClick={signOutGoogle}
+                  style={{
+                    flex: 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '9px 12px',
+                    borderRadius: 11,
+                    border: `1px solid ${COLORS.red}55`,
+                    color: COLORS.red,
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
                 >
-                  <View style={[styles.themeDot, { backgroundColor: accentColor }]} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.modeTitle}>Color estático</Text>
-                    <Text style={styles.modeSub}>Un color fijo</Text>
-                  </View>
-                </TouchableOpacity>
-              </View>
-
-              {appPrefs.accentMode === 'static' ? (
-                <>
-                  <Text style={styles.fieldLabel}>Elige tu color estático</Text>
-                  <View style={styles.themeRow}>
-                    {ACCENT_THEMES.map((theme) => {
-                      const selected = appPrefs.accentId === theme.id;
-                      return (
-                        <TouchableOpacity
-                          key={theme.id}
-                          style={[
-                            styles.themePill,
-                            selected && {
-                              borderColor: theme.color,
-                              backgroundColor: 'rgba(255,255,255,0.08)',
-                            },
-                          ]}
-                          onPress={() =>
-                            updateAppPrefs({ accentMode: 'static', accentId: theme.id })
-                          }
-                        >
-                          <View
-                            style={[styles.themeDot, { backgroundColor: theme.color }]}
-                          />
-                          <Text style={styles.themeLabel}>{theme.label}</Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </>
+                  <LogOut size={15} />
+                  Cerrar sesión
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p style={{ color: COLORS.textSecondary, fontSize: 12.5, margin: '0 0 10px', lineHeight: 1.45 }}>
+                Inicia sesión con Google para cargar tus playlists, videos con Me gusta y artistas seguidos de YouTube.
+              </p>
+              {youtubeError ? (
+                <p style={{ color: COLORS.red, fontSize: 12, margin: '0 0 10px' }}>{youtubeError}</p>
               ) : null}
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                style={{
+                  width: '100%',
+                  padding: '11px 14px',
+                  borderRadius: 12,
+                  background: '#FFFFFF',
+                  color: '#111827',
+                  fontSize: 14,
+                  fontWeight: 700,
+                }}
+              >
+                Iniciar sesión con Google
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((s) => !s)}
+                style={{
+                  marginTop: 10,
+                  color: COLORS.textMuted,
+                  fontSize: 12,
+                  textDecoration: 'underline',
+                }}
+              >
+                {showAdvanced ? 'Ocultar Client ID OAuth' : 'Configurar Web Client ID (opcional)'}
+              </button>
+              {showAdvanced ? (
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <input
+                    className="modal-input"
+                    value={draftClientId}
+                    onChange={(e) => setDraftClientId(e.target.value)}
+                    placeholder="Google Web Client ID..."
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveGoogleWebClientId(draftClientId);
+                      setNotice('Client ID actualizado.');
+                    }}
+                    style={{
+                      background: accentColor,
+                      color: '#05050A',
+                      padding: '0 14px',
+                      borderRadius: 11,
+                      fontWeight: 800,
+                    }}
+                  >
+                    OK
+                  </button>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
 
-              <Text style={styles.fieldLabel}>Nombre en saludo</Text>
-              <View style={styles.nameRow}>
-                <TextInput
-                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
-                  placeholder="Tu nombre o apodo..."
-                  placeholderTextColor={COLORS.textMuted}
-                  value={draftName}
-                  onChangeText={setDraftName}
-                />
-                <TouchableOpacity
-                  style={[styles.saveSmallBtn, { backgroundColor: accentColor }]}
-                  onPress={handleSaveName}
+        {/* App Customization */}
+        <div
+          style={{
+            background: COLORS.bgElevated,
+            borderRadius: 16,
+            padding: 14,
+            border: `1px solid ${COLORS.border}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+            <Palette size={17} color={accentColor} />
+            <span style={{ fontSize: 15, fontWeight: 700 }}>Personalización de la App</span>
+          </div>
+
+          <div style={{ fontSize: 12, fontWeight: 700, color: COLORS.textSecondary, marginBottom: 6 }}>
+            Estilo de color
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}>
+            <button
+              type="button"
+              onClick={() => updateAppPrefs({ accentMode: 'loop' })}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: 10,
+                borderRadius: 12,
+                background: appPrefs.accentMode === 'loop' ? 'rgba(255,255,255,0.07)' : COLORS.surface,
+                border: `1px solid ${appPrefs.accentMode === 'loop' ? accentColor : COLORS.border}`,
+                textAlign: 'left',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center' }}>
+                <span style={{ width: 14, height: 14, borderRadius: 7, background: accentColor }} />
+                <span style={{ width: 14, height: 14, borderRadius: 7, background: secondaryAccentColor, marginLeft: -4 }} />
+              </div>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>Bucle</div>
+                <div style={{ fontSize: 11, color: COLORS.textMuted }}>Transición suave</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => updateAppPrefs({ accentMode: 'static' })}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: 10,
+                borderRadius: 12,
+                background: appPrefs.accentMode === 'static' ? 'rgba(255,255,255,0.07)' : COLORS.surface,
+                border: `1px solid ${appPrefs.accentMode === 'static' ? accentColor : COLORS.border}`,
+                textAlign: 'left',
+              }}
+            >
+              <span style={{ width: 14, height: 14, borderRadius: 7, background: accentColor }} />
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>Estático</div>
+                <div style={{ fontSize: 11, color: COLORS.textMuted }}>Un color fijo</div>
+              </div>
+            </button>
+          </div>
+
+          {appPrefs.accentMode === 'static' ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginBottom: 12 }}>
+              {ACCENT_THEMES.map((theme) => {
+                const selected = appPrefs.accentId === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => updateAppPrefs({ accentMode: 'static', accentId: theme.id })}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '6px 10px',
+                      borderRadius: 999,
+                      background: selected ? 'rgba(255,255,255,0.08)' : COLORS.surface,
+                      border: `1px solid ${selected ? theme.color : COLORS.border}`,
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span style={{ width: 10, height: 10, borderRadius: 5, background: theme.color }} />
+                    {theme.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          <div style={{ fontSize: 12, fontWeight: 700, color: COLORS.textSecondary, marginBottom: 6 }}>
+            Nombre en saludo
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            <input
+              className="modal-input"
+              placeholder="Tu nombre o apodo..."
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                updateAppPrefs({ customDisplayName: draftName.trim() });
+                setNotice('Tu nombre personalizado fue actualizado.');
+              }}
+              style={{
+                background: accentColor,
+                color: '#05050A',
+                padding: '0 14px',
+                borderRadius: 12,
+                fontWeight: 800,
+              }}
+            >
+              OK
+            </button>
+          </div>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 12,
+              cursor: 'pointer',
+              fontSize: 13.5,
+            }}
+          >
+            <span>Mostrar saludo en Biblioteca</span>
+            <input
+              type="checkbox"
+              checked={appPrefs.showGreeting}
+              onChange={(e) => updateAppPrefs({ showGreeting: e.target.checked })}
+              style={{ accentColor, width: 17, height: 17 }}
+            />
+          </label>
+
+          <div style={{ fontSize: 12, fontWeight: 700, color: COLORS.textSecondary, marginBottom: 6 }}>
+            Velocidad por defecto
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            {SPEED_OPTIONS.map((rate) => {
+              const active = Math.abs(appPrefs.defaultPlaybackRate - rate) < 0.01;
+              return (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => {
+                    updateAppPrefs({ defaultPlaybackRate: rate });
+                    setPlaybackRate(rate);
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '7px 10px',
+                    borderRadius: 10,
+                    background: COLORS.surface,
+                    border: `1px solid ${active ? accentColor : COLORS.border}`,
+                    color: active ? accentColor : COLORS.textSecondary,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                  }}
                 >
-                  <Text style={styles.saveSmallText}>OK</Text>
-                </TouchableOpacity>
-              </View>
+                  {rate}x
+                </button>
+              );
+            })}
+          </div>
 
-              <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Mostrar saludo en Biblioteca</Text>
-                <Switch
-                  value={appPrefs.showGreeting}
-                  onValueChange={(v) => updateAppPrefs({ showGreeting: v })}
-                  trackColor={{ false: COLORS.border, true: 'rgba(0,240,255,0.3)' }}
-                  thumbColor={appPrefs.showGreeting ? accentColor : COLORS.textMuted}
-                />
-              </View>
+          <div style={{ fontSize: 12, fontWeight: 700, color: COLORS.textSecondary, marginBottom: 6 }}>
+            Tamaño de interfaz
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {(
+              [
+                { id: 'compact', label: 'Pequeño' },
+                { id: 'normal', label: 'Mediano' },
+                { id: 'large', label: 'Grande' },
+              ] as const
+            ).map((item) => {
+              const active = (appPrefs.uiSize || 'normal') === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => updateAppPrefs({ uiSize: item.id })}
+                  style={{
+                    flex: 1,
+                    padding: '7px 10px',
+                    borderRadius: 10,
+                    background: COLORS.surface,
+                    border: `1px solid ${active ? accentColor : COLORS.border}`,
+                    color: active ? accentColor : COLORS.textSecondary,
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-              <Text style={styles.fieldLabel}>Velocidad por defecto</Text>
-              <View style={styles.speedRow}>
-                {SPEED_OPTIONS.map((rate) => {
-                  const active = Math.abs(appPrefs.defaultPlaybackRate - rate) < 0.01;
-                  return (
-                    <TouchableOpacity
-                      key={rate}
-                      style={[
-                        styles.speedChip,
-                        active && { borderColor: accentColor },
-                      ]}
-                      onPress={() => {
-                        updateAppPrefs({ defaultPlaybackRate: rate });
-                        setPlaybackRate(rate);
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.speedText,
-                          active && { color: accentColor },
-                        ]}
-                      >
-                        {rate}x
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
+        {/* Local Music Library Section */}
+        <div
+          style={{
+            background: COLORS.bgElevated,
+            borderRadius: 16,
+            padding: 14,
+            marginTop: 12,
+            border: `1px solid ${COLORS.border}`,
+          }}
+        >
+          <input
+            ref={folderSwitchInputRef}
+            type="file"
+            multiple
+            hidden
+            {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void scanAudioFiles(e.target.files, true).then(() => {
+                  setNotice('Biblioteca sincronizada con la nueva carpeta.');
+                });
+              }
+              e.target.value = '';
+            }}
+          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <FolderOpen size={17} color={accentColor} />
+            <span style={{ fontSize: 15, fontWeight: 700 }}>Biblioteca de música</span>
+          </div>
+          <p style={{ color: COLORS.textSecondary, fontSize: 12.5, margin: '0 0 10px', lineHeight: 1.45 }}>
+            {allTracks.length > 0
+              ? `${allTracks.length} canciones guardadas${libraryFolderName ? ` • Carpeta: ${libraryFolderName}` : ''}.`
+              : 'Aún no has concedido acceso a ninguna carpeta de música.'}
+          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              onClick={handleChangeFolder}
+              style={{
+                flex: 1,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                padding: '9px 12px',
+                borderRadius: 11,
+                border: `1px solid ${accentColor}55`,
+                color: accentColor,
+                fontSize: 13,
+                fontWeight: 700,
+              }}
+            >
+              <FolderOpen size={15} />
+              {allTracks.length > 0 ? 'Cambiar carpeta' : 'Elegir carpeta'}
+            </button>
 
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+            {allTracks.length > 0 ? (
+              confirmClear ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void clearLibrary().then(() => {
+                      setConfirmClear(false);
+                      setNotice('Biblioteca local vaciada.');
+                    });
+                  }}
+                  style={{
+                    flex: 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '9px 12px',
+                    borderRadius: 11,
+                    background: COLORS.red,
+                    color: '#FFFFFF',
+                    fontSize: 13,
+                    fontWeight: 800,
+                  }}
+                >
+                  Confirmar vaciado
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(true)}
+                  style={{
+                    flex: 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '9px 12px',
+                    borderRadius: 11,
+                    border: `1px solid ${COLORS.red}55`,
+                    color: COLORS.red,
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  <Trash2 size={15} />
+                  Vaciar
+                </button>
+              )
+            ) : null}
+          </div>
+
+          {excludedCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                void restoreExcludedTracks().then(() => {
+                  setNotice('Pistas ocultas restauradas en tu biblioteca.');
+                });
+              }}
+              style={{
+                marginTop: 10,
+                width: '100%',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                padding: '8px 12px',
+                borderRadius: 10,
+                background: 'rgba(255,255,255,0.04)',
+                border: `1px solid ${COLORS.border}`,
+                color: COLORS.textSecondary,
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              <RotateCcw size={13} />
+              Restaurar {excludedCount} {excludedCount === 1 ? 'canción quitada' : 'canciones quitadas'}
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
   );
 }
-
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.78)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: COLORS.surface,
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    paddingHorizontal: 18,
-    paddingTop: 16,
-    paddingBottom: 24,
-    maxHeight: '90%',
-    borderTopWidth: 1.5,
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 14,
-  },
-  headerTitle: {
-    color: COLORS.text,
-    fontSize: 19,
-    fontWeight: '800',
-  },
-  closeBtn: {
-    padding: 4,
-  },
-  noticeBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: COLORS.bgElevated,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    marginBottom: 10,
-    borderWidth: 1,
-  },
-  noticeText: {
-    flex: 1,
-    color: COLORS.text,
-    fontSize: 12.5,
-    fontWeight: '600',
-  },
-  profileCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: COLORS.bgElevated,
-    borderRadius: 16,
-    padding: 12,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  avatar: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    borderWidth: 2,
-  },
-  avatarFallback: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    borderWidth: 1.5,
-    backgroundColor: COLORS.surfaceHighlight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  profileName: {
-    color: COLORS.text,
-    fontSize: 17,
-    fontWeight: '800',
-  },
-  profileSub: {
-    color: COLORS.textSecondary,
-    fontSize: 12.5,
-    marginTop: 2,
-  },
-  websiteToast: {
-    minHeight: 36,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    marginBottom: 9,
-    backgroundColor: 'rgba(18, 20, 30, 0.98)',
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  websiteToastText: {
-    color: COLORS.textSecondary,
-    fontSize: 11.5,
-    fontWeight: '600',
-  },
-  websiteRow: {
-    minHeight: 40,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    marginTop: -4,
-    marginBottom: 12,
-    backgroundColor: 'rgba(255,255,255,0.035)',
-    borderRadius: 12,
-  },
-  websiteRowText: {
-    flex: 1,
-    color: COLORS.textMuted,
-    fontSize: 11.5,
-  },
-  sectionCard: {
-    backgroundColor: COLORS.bgElevated,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 8,
-  },
-  sectionTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  channelManageRow: {
-    minHeight: 58,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 12,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: 'rgba(255,255,255,0.035)',
-  },
-  channelManageIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 12,
-    backgroundColor: COLORS.cyanSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  channelManageCopy: { flex: 1 },
-  channelManageTitle: { color: COLORS.text, fontWeight: '700', fontSize: 12 },
-  channelManageSubtitle: { color: COLORS.textMuted, fontSize: 10, marginTop: 3 },
-  sectionTitle: {
-    color: COLORS.text,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  sectionSub: {
-    color: COLORS.textSecondary,
-    fontSize: 12.5,
-    lineHeight: 18,
-  },
-  statusGood: {
-    color: COLORS.cyan,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  errorText: {
-    color: COLORS.red,
-    fontSize: 12.5,
-  },
-  btnRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 4,
-  },
-  smallBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 9,
-    borderRadius: 11,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  dangerBtn: {
-    borderColor: 'rgba(255,59,92,0.4)',
-  },
-  smallBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  fieldLabel: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    fontWeight: '700',
-    marginTop: 4,
-  },
-  modeRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  modeCard: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 10,
-    borderRadius: 14,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  modeDotsPair: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  modeTitle: {
-    color: COLORS.text,
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-  modeSub: {
-    color: COLORS.textMuted,
-    fontSize: 11,
-    marginTop: 1,
-  },
-  themeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  themePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 14,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  themeDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-  },
-  themeLabel: {
-    color: COLORS.text,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  nameRow: {
-    flexDirection: 'row',
-    gap: 8,
-    alignItems: 'center',
-  },
-  input: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    color: COLORS.text,
-    fontSize: 13,
-    marginBottom: 8,
-  },
-  saveSmallBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-  saveSmallText: {
-    color: '#030303',
-    fontWeight: '800',
-    fontSize: 13,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 4,
-  },
-  switchLabel: {
-    color: COLORS.text,
-    fontSize: 13.5,
-    fontWeight: '600',
-  },
-  speedRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  speedChip: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-  },
-  speedText: {
-    color: COLORS.textSecondary,
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  statsLine: {
-    color: COLORS.textSecondary,
-    fontSize: 12.5,
-    lineHeight: 19,
-  },
-  importPrimaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    borderRadius: 12,
-    paddingVertical: 11,
-    marginTop: 2,
-  },
-  importPrimaryText: {
-    color: '#05050A',
-    fontWeight: '800',
-    fontSize: 13.5,
-  },
-  backupBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: COLORS.violet,
-    borderRadius: 12,
-    paddingVertical: 10,
-    marginTop: 4,
-  },
-  backupText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 13.5,
-  },
-  toggleDevRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 12,
-    paddingHorizontal: 4,
-  },
-  toggleDevText: {
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  guideNote: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    lineHeight: 18,
-    marginBottom: 6,
-  },
-  saveKeysBtn: {
-    borderRadius: 12,
-    paddingVertical: 11,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  saveKeysText: {
-    color: '#030303',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-});

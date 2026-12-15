@@ -1,340 +1,177 @@
-import React, { useMemo } from 'react';
-import {
-  ActivityIndicator,
-  Image,
-  Modal,
-  Platform,
-  SectionList,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { ArrowDown, ArrowUp, Eye, EyeOff, RotateCcw, User, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import type { YouTubeSubscriptionItem } from '../services/youtubeApi';
 import { COLORS } from '../theme/colors';
 
-interface ManagedChannel extends YouTubeSubscriptionItem {
-  hidden: boolean;
+interface FollowedChannelsModalProps {
+  visible: boolean;
+  onClose: () => void;
 }
 
-interface ChannelSection {
-  title: string;
-  data: ManagedChannel[];
-}
-
-export function FollowedChannelsModal() {
+export function FollowedChannelsModal({ visible, onClose }: FollowedChannelsModalProps) {
   const {
-    accentColor,
-    googleAccessToken,
-    youtubeLoading,
-    youtubeSubscriptions,
+    orderedYouTubeSubscriptions,
     hiddenYouTubeChannelIds,
-    hiddenYouTubeChannelsLoaded,
-    youtubeChannelOrderIds,
-    youtubeChannelOrderLoaded,
     setYouTubeChannelHidden,
     setYouTubeChannelOrder,
-    isFollowedChannelsOpen,
-    closeFollowedChannels,
-    closeAccountModal,
   } = useAuth();
 
-  const sections = useMemo<ChannelSection[]>(() => {
-    const hiddenIds = new Set(hiddenYouTubeChannelIds);
-    const visible: ManagedChannel[] = [];
-    const hidden: ManagedChannel[] = [];
-    const order = new Map(youtubeChannelOrderIds.map((id, index) => [id, index]));
-    const orderedChannels = youtubeChannelOrderLoaded
-      ? youtubeSubscriptions
-        .map((channel, originalIndex) => ({ channel, originalIndex }))
-        .sort((a, b) => {
-          const aRank = order.get(a.channel.id);
-          const bRank = order.get(b.channel.id);
-          if (aRank === undefined && bRank === undefined) return a.originalIndex - b.originalIndex;
-          if (aRank === undefined) return 1;
-          if (bRank === undefined) return -1;
-          return aRank - bRank;
-        })
-        .map(({ channel }) => channel)
-      : youtubeSubscriptions;
-    for (const channel of orderedChannels) {
-      const isHidden = hiddenIds.has(channel.id);
-      (isHidden ? hidden : visible).push({ ...channel, hidden: isHidden });
+  if (!visible) return null;
+
+  const hiddenSet = new Set(hiddenYouTubeChannelIds);
+
+  const moveChannel = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= orderedYouTubeSubscriptions.length) return;
+    const ids = orderedYouTubeSubscriptions.map((ch) => ch.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(target, 0, moved);
+    setYouTubeChannelOrder(ids);
+  };
+
+  const showAll = () => {
+    for (const id of hiddenYouTubeChannelIds) {
+      setYouTubeChannelHidden(id, false);
     }
-    return [
-      { title: 'Artistas', data: visible },
-      { title: 'Canales ocultos', data: hidden },
-    ];
-  }, [hiddenYouTubeChannelIds, youtubeChannelOrderIds, youtubeChannelOrderLoaded, youtubeSubscriptions]);
-
-  const moveVisibleChannel = (index: number, direction: -1 | 1) => {
-    const visibleIds = sections[0].data.map((channel) => channel.id);
-    const nextIndex = index + direction;
-    if (nextIndex < 0 || nextIndex >= visibleIds.length) return;
-    [visibleIds[index], visibleIds[nextIndex]] = [visibleIds[nextIndex], visibleIds[index]];
-    const hiddenIds = sections[1].data.map((channel) => channel.id);
-    setYouTubeChannelOrder([...visibleIds, ...hiddenIds]);
+    setYouTubeChannelOrder([]);
   };
-
-  const returnToMain = () => {
-    closeFollowedChannels();
-    closeAccountModal();
-  };
-
-  const renderItem = ({ item, index, section }: { item: ManagedChannel; index: number; section: ChannelSection }) => (
-    <View style={styles.row}>
-      {item.thumbnailUrl ? (
-        <Image source={{ uri: item.thumbnailUrl }} style={styles.avatar} />
-      ) : (
-        <View style={[styles.avatar, styles.avatarFallback]}>
-          <Ionicons name="person" size={21} color={COLORS.textMuted} />
-        </View>
-      )}
-      <View style={styles.channelCopy}>
-        <Text style={styles.channelName} numberOfLines={1}>{item.title}</Text>
-        <Text style={styles.channelSubtitle} numberOfLines={1}>
-          {item.hidden ? 'Oculto de la pantalla principal' : 'Canal que sigues'}
-        </Text>
-      </View>
-      {!item.hidden ? (
-        <View style={styles.orderActions}>
-          <TouchableOpacity
-            style={[styles.orderButton, index === 0 && styles.disabledAction]}
-            onPress={() => moveVisibleChannel(index, -1)}
-            disabled={index === 0 || !youtubeChannelOrderLoaded}
-            accessibilityRole="button"
-            accessibilityLabel={`Subir ${item.title}`}
-          >
-            <Ionicons name="chevron-up" size={17} color={index === 0 ? COLORS.textMuted : accentColor} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.orderButton, index === section.data.length - 1 && styles.disabledAction]}
-            onPress={() => moveVisibleChannel(index, 1)}
-            disabled={index === section.data.length - 1 || !youtubeChannelOrderLoaded}
-            accessibilityRole="button"
-            accessibilityLabel={`Bajar ${item.title}`}
-          >
-            <Ionicons name="chevron-down" size={17} color={index === section.data.length - 1 ? COLORS.textMuted : accentColor} />
-          </TouchableOpacity>
-        </View>
-      ) : null}
-      <TouchableOpacity
-        style={[
-          styles.visibilityButton,
-          item.hidden ? styles.restoreButton : styles.hideButton,
-          { borderColor: `${accentColor}55` },
-        ]}
-        onPress={() => setYouTubeChannelHidden(item.id, !item.hidden)}
-        accessibilityRole="button"
-        accessibilityLabel={item.hidden ? `Volver a mostrar ${item.title}` : `Ocultar ${item.title}`}
-        hasTVPreferredFocus={false}
-      >
-        <Ionicons
-          name={item.hidden ? 'eye-outline' : 'eye-off-outline'}
-          size={17}
-          color={item.hidden ? accentColor : COLORS.red}
-        />
-        <Text style={[styles.visibilityText, { color: item.hidden ? accentColor : COLORS.textSecondary }]}>
-          {item.hidden ? 'Mostrar' : 'Ocultar'}
-        </Text>
-      </TouchableOpacity>
-    </View>
-  );
 
   return (
-    <Modal
-      visible={isFollowedChannelsOpen}
-      transparent
-      animationType="fade"
-      onRequestClose={returnToMain}
-      statusBarTranslucent={Platform.OS === 'android'}
-    >
-      <View style={styles.backdrop}>
-        <View style={styles.panel}>
-          <View style={[styles.header, { borderBottomColor: `${accentColor}35` }]}>
-            <View style={styles.headerTitleLine}>
-              <Ionicons name="people" size={21} color={accentColor} />
-              <Text style={styles.title}>Canales y artistas</Text>
-            </View>
-            <Text style={styles.subtitle}>
-              Administra lo que aparece en la pantalla principal.
-            </Text>
-            <TouchableOpacity
-              style={[styles.backButton, { borderColor: `${accentColor}45` }]}
-              onPress={returnToMain}
-              accessibilityRole="button"
-              accessibilityLabel="Volver a la pantalla principal"
-              hasTVPreferredFocus
-            >
-              <Ionicons name="arrow-back" size={18} color={accentColor} />
-              <Text style={[styles.backButtonText, { color: accentColor }]}>Volver a la pantalla principal</Text>
-            </TouchableOpacity>
-          </View>
+    <div className="modal-backdrop modal-backdrop-sheet" onClick={onClose}>
+      <div
+        className="sheet-card"
+        style={{ borderColor: 'var(--accent, #00F0FF)' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 800 }}>Canales seguidos</div>
+            <div style={{ color: COLORS.textSecondary, fontSize: 12.5 }}>
+              Oculta o reordena qué artistas aparecen en tu hub de YouTube.
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Cerrar">
+            <X size={21} color={COLORS.text} />
+          </button>
+        </div>
 
-          {youtubeLoading && youtubeSubscriptions.length === 0 ? (
-            <View style={styles.loadingState}>
-              <ActivityIndicator color={accentColor} />
-              <Text style={styles.emptyText}>Cargando todos los canales que sigues…</Text>
-            </View>
-          ) : !googleAccessToken ? (
-            <View style={styles.emptyState}>
-              <Ionicons name="logo-youtube" size={28} color={COLORS.textMuted} />
-              <Text style={styles.emptyTitle}>Conecta tu cuenta de Google</Text>
-              <Text style={styles.emptyText}>Inicia sesión para administrar todos tus artistas y canales de YouTube.</Text>
-            </View>
-          ) : !hiddenYouTubeChannelsLoaded || !youtubeChannelOrderLoaded ? (
-            <View style={styles.loadingState}>
-              <ActivityIndicator color={accentColor} />
-              <Text style={styles.emptyText}>Cargando tus preferencias…</Text>
-            </View>
-          ) : youtubeSubscriptions.length === 0 ? (
-            <View style={styles.emptyState}>
-              <Ionicons name="people-outline" size={28} color={COLORS.textMuted} />
-              <Text style={styles.emptyTitle}>No sigues canales todavía</Text>
-              <Text style={styles.emptyText}>Al seguir canales en YouTube aparecerán aquí para que puedas organizarlos.</Text>
-            </View>
-          ) : (
-            <SectionList
-              sections={sections}
-              keyExtractor={(item) => item.id}
-              renderItem={renderItem}
-              stickySectionHeadersEnabled={false}
-              showsVerticalScrollIndicator
-              contentContainerStyle={styles.listContent}
-              renderSectionHeader={({ section }) => (
-                <View style={styles.sectionHeader}>
-                  <Text style={[styles.sectionTitle, { color: accentColor }]}>{section.title}</Text>
-                  <Text style={styles.sectionCount}>{section.data.length}</Text>
-                </View>
-              )}
-              renderSectionFooter={({ section }) => section.data.length === 0 ? (
-                <Text style={styles.sectionEmpty}>
-                  {section.title === 'Artistas' ? 'No hay canales visibles.' : 'No hay canales ocultos.'}
-                </Text>
-              ) : <View style={styles.sectionSpacer} />}
-              initialNumToRender={12}
-              maxToRenderPerBatch={10}
-              windowSize={7}
-              removeClippedSubviews={Platform.OS !== 'web'}
-            />
-          )}
-        </View>
-      </View>
-    </Modal>
+        {(hiddenYouTubeChannelIds.length > 0 || orderedYouTubeSubscriptions.length > 1) ? (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
+            <button
+              type="button"
+              onClick={showAll}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 12,
+                fontWeight: 700,
+                color: COLORS.cyan,
+              }}
+            >
+              <RotateCcw size={13} />
+              Restablecer orden y visibilidad
+            </button>
+          </div>
+        ) : null}
+
+        {orderedYouTubeSubscriptions.length === 0 ? (
+          <div style={{ padding: '20px 0', textAlign: 'center', color: COLORS.textMuted, fontSize: 13 }}>
+            Conecta tu cuenta de Google para gestionar tus canales seguidos.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {orderedYouTubeSubscriptions.map((ch, idx) => {
+              const hidden = hiddenSet.has(ch.id);
+              return (
+                <div
+                  key={ch.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '9px 10px',
+                    borderRadius: 14,
+                    background: COLORS.bgElevated,
+                    border: `1px solid ${hidden ? 'rgba(255,255,255,0.05)' : COLORS.border}`,
+                    opacity: hidden ? 0.55 : 1,
+                  }}
+                >
+                  {ch.thumbnailUrl ? (
+                    <img
+                      src={ch.thumbnailUrl}
+                      alt=""
+                      style={{ width: 38, height: 38, borderRadius: 19, objectFit: 'cover', flexShrink: 0 }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: 19,
+                        background: COLORS.surfaceHighlight,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <User size={18} color={COLORS.textMuted} />
+                    </div>
+                  )}
+
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {ch.title}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: COLORS.textMuted }}>
+                      {hidden ? 'Oculto' : ch.isMusicChannel ? 'Artista musical' : 'Canal'}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="track-icon-btn"
+                    onClick={() => moveChannel(idx, -1)}
+                    disabled={idx === 0}
+                    title="Subir"
+                  >
+                    <ArrowUp size={15} color={COLORS.textSecondary} />
+                  </button>
+                  <button
+                    type="button"
+                    className="track-icon-btn"
+                    onClick={() => moveChannel(idx, 1)}
+                    disabled={idx === orderedYouTubeSubscriptions.length - 1}
+                    title="Bajar"
+                  >
+                    <ArrowDown size={15} color={COLORS.textSecondary} />
+                  </button>
+                  <button
+                    type="button"
+                    className="track-icon-btn"
+                    onClick={() => setYouTubeChannelHidden(ch.id, !hidden)}
+                    title={hidden ? 'Mostrar canal' : 'Ocultar canal'}
+                  >
+                    {hidden ? (
+                      <EyeOff size={16} color={COLORS.textMuted} />
+                    ) : (
+                      <Eye size={16} color={COLORS.cyan} />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
-
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 12,
-    backgroundColor: 'rgba(2, 3, 10, 0.82)',
-  },
-  panel: {
-    width: '100%',
-    maxWidth: 760,
-    height: '92%',
-    maxHeight: 900,
-    overflow: 'hidden',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: 'rgba(168,85,247,0.35)',
-    backgroundColor: '#0B0D17',
-    elevation: 20,
-  },
-  header: {
-    paddingHorizontal: 18,
-    paddingTop: 15,
-    paddingBottom: 13,
-    borderBottomWidth: 1,
-    backgroundColor: 'rgba(18, 21, 35, 0.96)',
-  },
-  headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  title: { color: COLORS.text, fontSize: 20, fontWeight: '900' },
-  subtitle: { color: COLORS.textMuted, fontSize: 12, marginTop: 5 },
-  backButton: {
-    minHeight: 40,
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 12,
-    paddingHorizontal: 12,
-    borderRadius: 13,
-    borderWidth: 1,
-    backgroundColor: 'rgba(255,255,255,0.035)',
-  },
-  backButtonText: { fontSize: 12, fontWeight: '800' },
-  listContent: { paddingHorizontal: 14, paddingBottom: 20 },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingTop: 17,
-    paddingBottom: 8,
-  },
-  sectionTitle: { fontSize: 15, fontWeight: '900' },
-  sectionCount: {
-    minWidth: 22,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 10,
-    overflow: 'hidden',
-    color: COLORS.textSecondary,
-    backgroundColor: 'rgba(255,255,255,0.07)',
-    textAlign: 'center',
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  sectionSpacer: { height: 8 },
-  sectionEmpty: { color: COLORS.textMuted, fontSize: 12, paddingVertical: 8 },
-  row: {
-    minHeight: 66,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 7,
-    padding: 8,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.035)',
-  },
-  avatar: { width: 46, height: 46, borderRadius: 23, backgroundColor: COLORS.surface },
-  avatarFallback: { alignItems: 'center', justifyContent: 'center' },
-  channelCopy: { flex: 1, minWidth: 0 },
-  channelName: { color: COLORS.text, fontSize: 13, fontWeight: '800' },
-  channelSubtitle: { color: COLORS.textMuted, fontSize: 10.5, marginTop: 3 },
-  visibilityButton: {
-    minHeight: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    backgroundColor: 'rgba(255,255,255,0.035)',
-  },
-  hideButton: { borderColor: 'rgba(255,59,92,0.30)' },
-  restoreButton: { borderColor: 'rgba(168,85,247,0.32)' },
-  visibilityText: { fontSize: 11, fontWeight: '800' },
-  orderActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  orderButton: {
-    width: 27,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.045)',
-  },
-  disabledAction: { opacity: 0.42 },
-  loadingState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-  emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },
-  emptyTitle: { color: COLORS.text, fontSize: 15, fontWeight: '800', textAlign: 'center' },
-  emptyText: { color: COLORS.textMuted, fontSize: 12, lineHeight: 18, textAlign: 'center' },
-});

@@ -1,6 +1,4 @@
-import React from 'react';
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Moon } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import { formatDuration } from '../utils/formatters';
@@ -21,144 +19,100 @@ export function SleepTimerModal({ visible, onClose }: SleepTimerModalProps) {
     cancelSleepTimer,
   } = usePlayer();
 
+  if (!visible) return null;
+
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose}>
-        <TouchableOpacity
-          activeOpacity={1}
-          style={styles.card}
-          onPress={(e) => e.stopPropagation()}
-        >
-          <View style={styles.header}>
-            <Ionicons name="moon" size={22} color={COLORS.violet} />
-            <Text style={styles.title}>Temporizador de apagado</Text>
-          </View>
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-card"
+        style={{ borderColor: COLORS.borderGlow }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Moon size={22} color={COLORS.violet} />
+          <span style={{ fontSize: 18, fontWeight: 700 }}>Temporizador de apagado</span>
+        </div>
 
-          {sleepTimerMode !== 'off' ? (
-            <View style={styles.statusBanner}>
-              <Text style={styles.statusText}>
-                {sleepTimerMode === 'end_of_track'
-                  ? 'Se pausará al terminar la canción actual'
-                  : `Pausa automática en ${formatDuration(sleepSecondsLeft)}`}
-              </Text>
-            </View>
-          ) : null}
+        {sleepTimerMode !== 'off' ? (
+          <div
+            style={{
+              background: COLORS.violetSoft,
+              borderRadius: 12,
+              padding: 10,
+              border: `1px solid ${COLORS.violet}`,
+              textAlign: 'center',
+              fontSize: 13.5,
+              fontWeight: 600,
+            }}
+          >
+            {sleepTimerMode === 'end_of_track'
+              ? 'Se pausará al terminar la canción actual'
+              : `Pausa automática en ${formatDuration(sleepSecondsLeft)}`}
+          </div>
+        ) : null}
 
-          <View style={styles.grid}>
-            {MINUTE_OPTIONS.map((mins) => (
-              <TouchableOpacity
-                key={mins}
-                style={styles.optionBtn}
-                onPress={() => {
-                  setSleepTimerMinutes(mins);
-                  onClose();
-                }}
-              >
-                <Text style={styles.optionText}>{mins} min</Text>
-              </TouchableOpacity>
-            ))}
-
-            <TouchableOpacity
-              style={[styles.optionBtn, styles.fullBtn]}
-              onPress={() => {
-                setSleepTimerEndOfTrack();
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+          {MINUTE_OPTIONS.map((mins) => (
+            <button
+              key={mins}
+              type="button"
+              onClick={() => {
+                setSleepTimerMinutes(mins);
                 onClose();
               }}
-            >
-              <Text style={styles.optionText}>Al terminar canción actual</Text>
-            </TouchableOpacity>
-          </View>
-
-          {sleepTimerMode !== 'off' ? (
-            <TouchableOpacity
-              style={styles.cancelTimerBtn}
-              onPress={() => {
-                cancelSleepTimer();
-                onClose();
+              style={{
+                padding: '13px 8px',
+                borderRadius: 14,
+                background: COLORS.bgElevated,
+                border: `1px solid ${COLORS.border}`,
+                fontSize: 14,
+                fontWeight: 600,
               }}
             >
-              <Text style={styles.cancelTimerText}>Desactivar temporizador</Text>
-            </TouchableOpacity>
-          ) : null}
-        </TouchableOpacity>
-      </TouchableOpacity>
-    </Modal>
+              {mins} min
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setSleepTimerEndOfTrack();
+              onClose();
+            }}
+            style={{
+              gridColumn: '1 / -1',
+              padding: '13px 12px',
+              borderRadius: 14,
+              background: COLORS.bgElevated,
+              border: `1px solid ${COLORS.border}`,
+              fontSize: 14,
+              fontWeight: 600,
+            }}
+          >
+            Al terminar canción actual
+          </button>
+        </div>
+
+        {sleepTimerMode !== 'off' ? (
+          <button
+            type="button"
+            onClick={() => {
+              cancelSleepTimer();
+              onClose();
+            }}
+            style={{
+              padding: 12,
+              borderRadius: 14,
+              background: 'rgba(255, 59, 92, 0.16)',
+              border: `1px solid ${COLORS.red}`,
+              color: COLORS.red,
+              fontSize: 14,
+              fontWeight: 700,
+            }}
+          >
+            Desactivar temporizador
+          </button>
+        ) : null}
+      </div>
+    </div>
   );
 }
-
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.72)',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-  },
-  card: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 24,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: COLORS.borderGlow,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 14,
-  },
-  title: {
-    color: COLORS.text,
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  statusBanner: {
-    backgroundColor: COLORS.violetSoft,
-    borderRadius: 12,
-    padding: 10,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: COLORS.violet,
-  },
-  statusText: {
-    color: COLORS.text,
-    textAlign: 'center',
-    fontSize: 13.5,
-    fontWeight: '600',
-  },
-  grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  optionBtn: {
-    width: '30.5%',
-    paddingVertical: 13,
-    borderRadius: 14,
-    backgroundColor: COLORS.bgElevated,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-  },
-  fullBtn: {
-    width: '100%',
-  },
-  optionText: {
-    color: COLORS.text,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  cancelTimerBtn: {
-    marginTop: 14,
-    paddingVertical: 12,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255, 59, 92, 0.16)',
-    borderWidth: 1,
-    borderColor: COLORS.red,
-    alignItems: 'center',
-  },
-  cancelTimerText: {
-    color: COLORS.red,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-});

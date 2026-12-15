@@ -1,4 +1,6 @@
-export type TrackSource = 'device' | 'imported' | 'url';
+export type TrackSource = 'device';
+
+export type MusicPermissionStatus = 'checking' | 'prompt' | 'granted' | 'reauth' | 'denied';
 
 export interface Track {
   id: string;
@@ -12,6 +14,7 @@ export interface Track {
   gradientColors: [string, string];
   source: TrackSource;
   addedAt: number;
+  relativePath?: string;
 }
 
 export interface Playlist {

@@ -1,21 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Modal,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { usePlaybackProgress, usePlayer } from '../context/PlayerContext';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Clock, Edit3, Eye, Music2, X } from 'lucide-react';
+import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
+import type { Track } from '../types/music';
 import { getActiveLyricIndex, parseLyrics } from '../utils/lyrics';
 
 interface LyricsModalProps {
   visible: boolean;
   onClose: () => void;
+  track?: Track | null;
 }
 
 function formatLrcTag(seconds: number): string {
@@ -25,281 +18,222 @@ function formatLrcTag(seconds: number): string {
   return `[${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}.${cs < 10 ? '0' : ''}${cs}]`;
 }
 
-export function LyricsModal({ visible, onClose }: LyricsModalProps) {
-  const { currentTrack, seekTo, getLyricsForTrack, setTrackLyrics } =
-    usePlayer();
-  const { currentTime } = usePlaybackProgress();
+export function LyricsModal({ visible, onClose, track }: LyricsModalProps) {
+  const { currentTrack, currentTime, seekTo, getLyricsForTrack, setTrackLyrics } = usePlayer();
+  const targetTrack = track ?? currentTrack;
 
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState('');
 
-  const stored = currentTrack ? getLyricsForTrack(currentTrack.id) : '';
+  const stored = targetTrack ? getLyricsForTrack(targetTrack.id) : '';
+  const isCurrentlyPlayingTrack = Boolean(
+    targetTrack && currentTrack && targetTrack.id === currentTrack.id
+  );
 
   useEffect(() => {
-    if (visible && currentTrack) {
+    if (visible && targetTrack) {
       setDraft(stored);
       setIsEditing(!stored.trim());
     }
-  }, [visible, currentTrack, stored]);
+  }, [visible, targetTrack, stored]);
 
   const parsed = useMemo(() => parseLyrics(stored), [stored]);
   const activeIdx = useMemo(
-    () => (parsed.synced ? getActiveLyricIndex(parsed.lines, currentTime) : -1),
-    [parsed, currentTime]
+    () =>
+      isCurrentlyPlayingTrack && parsed.synced
+        ? getActiveLyricIndex(parsed.lines, currentTime)
+        : -1,
+    [isCurrentlyPlayingTrack, parsed, currentTime]
   );
 
-  if (!currentTrack) return null;
+  if (!visible || !targetTrack) return null;
 
   const handleSave = () => {
-    setTrackLyrics(currentTrack.id, draft);
+    setTrackLyrics(targetTrack.id, draft);
     setIsEditing(false);
   };
 
   const handleAppendTimestamp = () => {
-    const tag = formatLrcTag(currentTime);
+    const tag = formatLrcTag(isCurrentlyPlayingTrack ? currentTime : 0);
     setDraft((prev) => (prev ? `${prev}\n${tag} ` : `${tag} `));
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <View style={styles.header}>
-            <View style={styles.headerMeta}>
-              <Text style={styles.title} numberOfLines={1}>
-                Letras • {currentTrack.title}
-              </Text>
-              <Text style={styles.subtitle} numberOfLines={1}>
-                {parsed.synced
-                  ? 'Formato sincronizado (.lrc) activo'
-                  : 'Soporta texto libre o formato [mm:ss.xx]'}
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.modeBtn}
-              onPress={() => setIsEditing((prev) => !prev)}
+    <div className="modal-backdrop modal-backdrop-sheet" onClick={onClose}>
+      <div
+        className="sheet-card"
+        style={{
+          borderColor: COLORS.borderGlow,
+          display: 'flex',
+          flexDirection: 'column',
+          height: '78vh',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            paddingBottom: 12,
+            borderBottom: `1px solid ${COLORS.border}`,
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                fontSize: 16.5,
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
             >
-              <Ionicons
-                name={isEditing ? 'eye-outline' : 'create-outline'}
-                size={20}
-                color={COLORS.cyan}
-              />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-              <Ionicons name="close" size={24} color={COLORS.text} />
-            </TouchableOpacity>
-          </View>
+              Letras • {targetTrack.title}
+            </div>
+            <div style={{ color: COLORS.textSecondary, fontSize: 12, marginTop: 2 }}>
+              {parsed.synced
+                ? 'Formato sincronizado (.lrc) activo'
+                : 'Soporta texto libre o formato [mm:ss.xx]'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsEditing((prev) => !prev)}
+            style={{
+              padding: 8,
+              borderRadius: 10,
+              background: COLORS.cyanSoft,
+            }}
+            title={isEditing ? 'Ver letra' : 'Editar letra'}
+          >
+            {isEditing ? (
+              <Eye size={18} color={COLORS.cyan} />
+            ) : (
+              <Edit3 size={18} color={COLORS.cyan} />
+            )}
+          </button>
+          <button type="button" onClick={onClose}>
+            <X size={22} color={COLORS.text} />
+          </button>
+        </div>
 
-          {isEditing ? (
-            <View style={styles.editorBox}>
-              <View style={styles.editorToolbar}>
-                <TouchableOpacity
-                  style={styles.timestampBtn}
-                  onPress={handleAppendTimestamp}
-                >
-                  <Ionicons name="time-outline" size={16} color={COLORS.cyan} />
-                  <Text style={styles.timestampText}>
-                    Insertar marca {formatLrcTag(currentTime)}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              <TextInput
-                style={styles.textArea}
-                multiline
-                textAlignVertical="top"
-                placeholder={
-                  'Pega aquí la letra de tu canción...\n\nEjemplo sincronizado:\n[00:12.50]Primera línea de la canción\n[00:18.20]Segunda línea al ritmo'
-                }
-                placeholderTextColor={COLORS.textMuted}
-                value={draft}
-                onChangeText={setDraft}
-              />
-
-              <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
-                <Ionicons name="checkmark" size={18} color="#07070D" />
-                <Text style={styles.saveBtnText}>Guardar letra</Text>
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <ScrollView
-              style={styles.lyricsScroll}
-              contentContainerStyle={styles.lyricsContent}
-              showsVerticalScrollIndicator={false}
+        {isEditing ? (
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 10, marginTop: 12 }}>
+            <div>
+              <button
+                type="button"
+                onClick={handleAppendTimestamp}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '7px 12px',
+                  borderRadius: 10,
+                  background: COLORS.cyanSoft,
+                  border: `1px solid ${COLORS.borderGlow}`,
+                  color: COLORS.cyan,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                }}
+              >
+                <Clock size={15} />
+                Insertar marca {formatLrcTag(isCurrentlyPlayingTrack ? currentTime : 0)}
+              </button>
+            </div>
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={
+                'Pega aquí la letra de tu canción...\n\nEjemplo sincronizado:\n[00:12.50]Primera línea de la canción\n[00:18.20]Segunda línea al ritmo'
+              }
+              style={{
+                flex: 1,
+                resize: 'none',
+                background: COLORS.bgElevated,
+                border: `1px solid ${COLORS.border}`,
+                borderRadius: 14,
+                padding: 14,
+                color: COLORS.text,
+                fontSize: 14.5,
+                lineHeight: 1.55,
+              }}
+            />
+            <button
+              type="button"
+              onClick={handleSave}
+              style={{
+                background: COLORS.cyan,
+                borderRadius: 14,
+                padding: '13px 16px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                color: '#07070D',
+                fontSize: 15,
+                fontWeight: 700,
+              }}
             >
-              {parsed.lines.length === 0 ? (
-                <View style={styles.emptyBox}>
-                  <Ionicons name="musical-note-outline" size={38} color={COLORS.textMuted} />
-                  <Text style={styles.emptyText}>
-                    Esta canción aún no tiene letra guardada. Toca el ícono de lápiz arriba para agregarla.
-                  </Text>
-                </View>
-              ) : (
-                parsed.lines.map((line, index) => {
-                  const isActive = index === activeIdx;
-                  return (
-                    <TouchableOpacity
-                      key={`${index}-${line.text}`}
-                      disabled={line.timeSec === null}
-                      onPress={() => {
-                        if (line.timeSec !== null) {
-                          seekTo(line.timeSec);
-                        }
-                      }}
-                      style={styles.lineTouchable}
-                    >
-                      <Text
-                        style={[
-                          styles.lyricLine,
-                          isActive && styles.lyricLineActive,
-                          line.timeSec !== null && !isActive && styles.lyricLineDim,
-                        ]}
-                      >
-                        {line.text}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })
-              )}
-            </ScrollView>
-          )}
-        </View>
-      </View>
-    </Modal>
+              <Check size={18} />
+              Guardar letra
+            </button>
+          </div>
+        ) : (
+          <div style={{ flex: 1, overflowY: 'auto', marginTop: 12, paddingBottom: 24 }}>
+            {parsed.lines.length === 0 ? (
+              <div
+                style={{
+                  textAlign: 'center',
+                  padding: '48px 20px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <Music2 size={38} color={COLORS.textMuted} />
+                <p style={{ color: COLORS.textSecondary, fontSize: 14, maxWidth: 320, margin: 0 }}>
+                  Esta canción aún no tiene letra guardada. Toca el ícono de lápiz arriba para
+                  agregarla.
+                </p>
+              </div>
+            ) : (
+              parsed.lines.map((line, index) => {
+                const isActive = index === activeIdx;
+                return (
+                  <button
+                    key={`${index}-${line.text}`}
+                    type="button"
+                    disabled={!isCurrentlyPlayingTrack || line.timeSec === null}
+                    onClick={() => {
+                      if (isCurrentlyPlayingTrack && line.timeSec !== null) {
+                        seekTo(line.timeSec);
+                      }
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '8px 6px',
+                      textAlign: 'center',
+                      color: isActive
+                        ? COLORS.cyan
+                        : line.timeSec !== null
+                          ? COLORS.textSecondary
+                          : COLORS.text,
+                      fontSize: isActive ? 20 : 17,
+                      fontWeight: isActive ? 800 : 500,
+                      lineHeight: 1.5,
+                      opacity: 1,
+                    }}
+                  >
+                    {line.text}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
-
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.75)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: COLORS.surface,
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 24,
-    height: '78%',
-    borderTopWidth: 1,
-    borderColor: COLORS.borderGlow,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  headerMeta: {
-    flex: 1,
-  },
-  title: {
-    color: COLORS.text,
-    fontSize: 16.5,
-    fontWeight: '700',
-  },
-  subtitle: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    marginTop: 2,
-  },
-  modeBtn: {
-    padding: 8,
-    borderRadius: 10,
-    backgroundColor: COLORS.cyanSoft,
-    marginRight: 6,
-  },
-  closeBtn: {
-    padding: 4,
-  },
-  editorBox: {
-    flex: 1,
-    marginTop: 12,
-  },
-  editorToolbar: {
-    flexDirection: 'row',
-    marginBottom: 8,
-  },
-  timestampBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: COLORS.cyanSoft,
-    borderWidth: 1,
-    borderColor: COLORS.borderGlow,
-  },
-  timestampText: {
-    color: COLORS.cyan,
-    fontSize: 12.5,
-    fontWeight: '600',
-  },
-  textArea: {
-    flex: 1,
-    backgroundColor: COLORS.bgElevated,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
-    padding: 14,
-    color: COLORS.text,
-    fontSize: 14.5,
-    lineHeight: 22,
-  },
-  saveBtn: {
-    marginTop: 12,
-    backgroundColor: COLORS.cyan,
-    borderRadius: 14,
-    paddingVertical: 13,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  saveBtnText: {
-    color: '#07070D',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  lyricsScroll: {
-    flex: 1,
-    marginTop: 12,
-  },
-  lyricsContent: {
-    paddingBottom: 32,
-  },
-  emptyBox: {
-    alignItems: 'center',
-    paddingVertical: 50,
-    paddingHorizontal: 20,
-    gap: 12,
-  },
-  emptyText: {
-    color: COLORS.textSecondary,
-    textAlign: 'center',
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  lineTouchable: {
-    paddingVertical: 7,
-  },
-  lyricLine: {
-    color: COLORS.text,
-    fontSize: 17,
-    lineHeight: 25,
-    fontWeight: '500',
-    textAlign: 'center',
-  },
-  lyricLineDim: {
-    color: COLORS.textSecondary,
-  },
-  lyricLineActive: {
-    color: COLORS.cyan,
-    fontSize: 20,
-    fontWeight: '800',
-  },
-});

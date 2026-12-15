@@ -1,24 +1,29 @@
-import React, { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  Alert,
-  Modal,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+  ArrowLeft,
+  Check,
+  Disc,
+  Edit3,
+  FileText,
+  Heart,
+  ListPlus,
+  PlayCircle,
+  Plus,
+  SkipForward,
+  Trash2,
+} from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import type { Track } from '../types/music';
 import { ArtworkTile } from './ArtworkTile';
+import { LyricsModal } from './LyricsModal';
 
 interface TrackActionsModalProps {
   track: Track | null;
   onClose: () => void;
 }
+
+type SheetPanel = 'actions' | 'playlists' | 'edit';
 
 export function TrackActionsModal({ track, onClose }: TrackActionsModalProps) {
   const {
@@ -30,23 +35,37 @@ export function TrackActionsModal({ track, onClose }: TrackActionsModalProps) {
     playlists,
     createPlaylist,
     addTrackToPlaylist,
+    updateTrackMetadata,
     deleteTrack,
   } = usePlayer();
 
-  const [showPlaylists, setShowPlaylists] = useState(false);
+  const [panel, setPanel] = useState<SheetPanel>('actions');
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editAlbum, setEditAlbum] = useState('');
+  const [lyricsTrack, setLyricsTrack] = useState<Track | null>(null);
 
-  if (!track) return null;
+  useEffect(() => {
+    if (track) {
+      setPanel('actions');
+      setNewPlaylistName('');
+      setEditTitle(track.title);
+      setEditArtist(track.artist);
+      setEditAlbum(track.album);
+    }
+  }, [track]);
 
-  const fav = isFavorite(track.id);
+  if (!track && !lyricsTrack) return null;
 
   const handleClose = () => {
-    setShowPlaylists(false);
+    setPanel('actions');
     setNewPlaylistName('');
     onClose();
   };
 
   const handleCreateAndAdd = () => {
+    if (!track) return;
     const created = createPlaylist(newPlaylistName);
     if (created) {
       addTrackToPlaylist(created.id, track.id);
@@ -55,309 +74,363 @@ export function TrackActionsModal({ track, onClose }: TrackActionsModalProps) {
     }
   };
 
-  const handleDelete = () => {
-    const deletesDeviceFile = track.source === 'device' && Boolean(track.mediaAssetId);
-    Alert.alert(
-      deletesDeviceFile ? 'Eliminar del teléfono' : 'Quitar de la biblioteca',
-      deletesDeviceFile
-        ? `Se eliminará “${track.title}” de los archivos de música del teléfono.`
-        : `“${track.title}” se quitará de la biblioteca de esta app. El archivo original no se borra.`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: deletesDeviceFile ? 'Eliminar' : 'Quitar',
-          style: 'destructive',
-          onPress: () => {
-            void deleteTrack(track)
-              .then(handleClose)
-              .catch(() => {
-                Alert.alert(
-                  'No se pudo eliminar',
-                  'El teléfono no permitió eliminar esta canción. Puede que debas confirmar el permiso del sistema.'
-                );
-              });
-          },
-        },
-      ]
-    );
+  const handleSaveMetadata = async () => {
+    if (!track) return;
+    await updateTrackMetadata(track.id, {
+      title: editTitle,
+      artist: editArtist,
+      album: editAlbum,
+    });
+    handleClose();
   };
 
-  return (
-    <Modal visible={!!track} transparent animationType="slide" onRequestClose={handleClose}>
-      <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={handleClose}>
-        <TouchableOpacity
-          activeOpacity={1}
-          style={styles.sheet}
-          onPress={(e) => e.stopPropagation()}
-        >
-          <View style={styles.handle} />
+  const fav = track ? isFavorite(track.id) : false;
 
-          <View style={styles.header}>
-            <ArtworkTile
-              colors={track.gradientColors}
-              artworkUri={track.artworkUri}
-              size={52}
-              borderRadius={10}
+  return (
+    <>
+      {track ? (
+        <div className="modal-backdrop modal-backdrop-sheet" onClick={handleClose}>
+          <div
+            className="sheet-card"
+            style={{ borderColor: COLORS.border }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                width: 42,
+                height: 4,
+                borderRadius: 2,
+                background: COLORS.textMuted,
+                margin: '0 auto 14px',
+              }}
             />
-            <View style={styles.headerMeta}>
-              <Text style={styles.headerTitle} numberOfLines={1}>
-                {track.title}
-              </Text>
-              <Text style={styles.headerArtist} numberOfLines={1}>
-                {track.artist}
-              </Text>
-            </View>
-          </View>
 
-          {!showPlaylists ? (
-            <View style={styles.actionsList}>
-              <ActionItem
-                icon="play-circle-outline"
-                label="Reproducir ahora"
-                color={COLORS.cyan}
-                onPress={() => {
-                  playTrack(track);
-                  handleClose();
-                }}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                paddingBottom: 14,
+                borderBottom: `1px solid ${COLORS.border}`,
+              }}
+            >
+              <ArtworkTile
+                colors={track.gradientColors}
+                artworkUri={track.artworkUri}
+                size={52}
+                borderRadius={10}
               />
-              <ActionItem
-                icon="play-skip-forward-outline"
-                label="Reproducir a continuación"
-                onPress={() => {
-                  playNextInQueue(track);
-                  handleClose();
-                }}
-              />
-              <ActionItem
-                icon="list-outline"
-                label="Agregar a la cola"
-                onPress={() => {
-                  addToQueue(track);
-                  handleClose();
-                }}
-              />
-              <ActionItem
-                icon={fav ? 'heart' : 'heart-outline'}
-                label={fav ? 'Quitar de Favoritos' : 'Agregar a Favoritos'}
-                color={fav ? COLORS.magenta : COLORS.text}
-                onPress={() => {
-                  toggleFavorite(track.id);
-                  handleClose();
-                }}
-              />
-              <ActionItem
-                icon="albums-outline"
-                label="Agregar a una playlist"
-                onPress={() => setShowPlaylists(true)}
-              />
-              <ActionItem
-                icon="trash-outline"
-                label={track.source === 'device' ? 'Eliminar del teléfono' : 'Quitar de la biblioteca'}
-                color={COLORS.red}
-                onPress={handleDelete}
-              />
-            </View>
-          ) : (
-            <View style={styles.playlistPicker}>
-              <View style={styles.pickerHeader}>
-                <TouchableOpacity onPress={() => setShowPlaylists(false)} style={styles.backBtn}>
-                  <Ionicons name="arrow-back" size={20} color={COLORS.text} />
-                </TouchableOpacity>
-                <Text style={styles.pickerTitle}>Elegir playlist</Text>
-              </View>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div
+                  style={{
+                    color: COLORS.text,
+                    fontSize: 16,
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {track.title}
+                </div>
+                <div style={{ color: COLORS.textSecondary, fontSize: 13, marginTop: 2 }}>
+                  {track.artist}
+                </div>
+              </div>
+            </div>
 
-              <View style={styles.quickCreateRow}>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Nueva playlist..."
-                  placeholderTextColor={COLORS.textMuted}
-                  value={newPlaylistName}
-                  onChangeText={setNewPlaylistName}
-                />
-                <TouchableOpacity style={styles.createBtn} onPress={handleCreateAndAdd}>
-                  <Ionicons name="add" size={20} color="#07070D" />
-                </TouchableOpacity>
-              </View>
+            {panel === 'actions' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playTrack(track);
+                    handleClose();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <PlayCircle size={21} color={COLORS.cyan} />
+                  <span style={{ color: COLORS.cyan, fontSize: 15, fontWeight: 600 }}>
+                    Reproducir ahora
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playNextInQueue(track);
+                    handleClose();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <SkipForward size={21} color={COLORS.text} />
+                  <span style={{ fontSize: 15, fontWeight: 500 }}>Reproducir a continuación</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addToQueue(track);
+                    handleClose();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <ListPlus size={21} color={COLORS.text} />
+                  <span style={{ fontSize: 15, fontWeight: 500 }}>Agregar a la cola</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleFavorite(track.id);
+                    handleClose();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Heart
+                    size={21}
+                    color={fav ? COLORS.magenta : COLORS.text}
+                    fill={fav ? COLORS.magenta : 'none'}
+                  />
+                  <span
+                    style={{ color: fav ? COLORS.magenta : COLORS.text, fontSize: 15, fontWeight: 500 }}
+                  >
+                    {fav ? 'Quitar de Favoritos' : 'Agregar a Favoritos'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPanel('playlists')}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Disc size={21} color={COLORS.text} />
+                  <span style={{ fontSize: 15, fontWeight: 500 }}>Agregar a una playlist</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = track;
+                    handleClose();
+                    setLyricsTrack(target);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <FileText size={21} color={COLORS.text} />
+                  <span style={{ fontSize: 15, fontWeight: 500 }}>Ver / editar letra</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPanel('edit')}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Edit3 size={21} color={COLORS.text} />
+                  <span style={{ fontSize: 15, fontWeight: 500 }}>Editar título y artista</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteTrack(track);
+                    handleClose();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '13px 4px',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Trash2 size={21} color={COLORS.red} />
+                  <span style={{ color: COLORS.red, fontSize: 15, fontWeight: 500 }}>
+                    Quitar de la biblioteca
+                  </span>
+                </button>
+              </div>
+            ) : panel === 'playlists' ? (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+                  <button type="button" onClick={() => setPanel('actions')}>
+                    <ArrowLeft size={20} color={COLORS.text} />
+                  </button>
+                  <span style={{ fontSize: 16, fontWeight: 700 }}>Elegir playlist</span>
+                </div>
 
-              <ScrollView style={styles.playlistScroll}>
-                {playlists.length === 0 ? (
-                  <Text style={styles.emptyText}>
-                    Aún no tienes playlists. Crea una arriba para añadir esta canción.
-                  </Text>
-                ) : (
-                  playlists.map((pl) => (
-                    <TouchableOpacity
-                      key={pl.id}
-                      style={styles.playlistItem}
-                      onPress={() => {
-                        addTrackToPlaylist(pl.id, track.id);
-                        handleClose();
-                      }}
-                    >
-                      <Ionicons name="musical-notes-outline" size={20} color={COLORS.cyan} />
-                      <View style={styles.playlistMeta}>
-                        <Text style={styles.playlistName}>{pl.name}</Text>
-                        <Text style={styles.playlistCount}>
-                          {pl.trackIds.length} canciones
-                        </Text>
-                      </View>
-                      <Ionicons name="add-circle-outline" size={22} color={COLORS.textSecondary} />
-                    </TouchableOpacity>
-                  ))
-                )}
-              </ScrollView>
-            </View>
-          )}
-        </TouchableOpacity>
-      </TouchableOpacity>
-    </Modal>
+                <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                  <input
+                    className="modal-input"
+                    placeholder="Nueva playlist..."
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleCreateAndAdd();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCreateAndAdd}
+                    style={{
+                      background: COLORS.cyan,
+                      borderRadius: 12,
+                      width: 44,
+                      flexShrink: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Plus size={20} color="#07070D" />
+                  </button>
+                </div>
+
+                <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+                  {playlists.length === 0 ? (
+                    <p style={{ color: COLORS.textMuted, textAlign: 'center', fontSize: 13 }}>
+                      Aún no tienes playlists. Crea una arriba para añadir esta canción.
+                    </p>
+                  ) : (
+                    playlists.map((pl) => (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        onClick={() => {
+                          addTrackToPlaylist(pl.id, track.id);
+                          handleClose();
+                        }}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '10px 4px',
+                          borderBottom: '1px solid rgba(255,255,255,0.06)',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 14.5, fontWeight: 600 }}>{pl.name}</div>
+                          <div style={{ color: COLORS.textMuted, fontSize: 12 }}>
+                            {pl.trackIds.length} canciones
+                          </div>
+                        </div>
+                        <Plus size={18} color={COLORS.cyan} />
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+                  <button type="button" onClick={() => setPanel('actions')}>
+                    <ArrowLeft size={20} color={COLORS.text} />
+                  </button>
+                  <span style={{ fontSize: 16, fontWeight: 700 }}>Editar información</span>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 12, color: COLORS.textSecondary, marginBottom: 4 }}>
+                    Título
+                  </div>
+                  <input
+                    className="modal-input"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    placeholder="Título de la canción"
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: COLORS.textSecondary, marginBottom: 4 }}>
+                    Artista
+                  </div>
+                  <input
+                    className="modal-input"
+                    value={editArtist}
+                    onChange={(e) => setEditArtist(e.target.value)}
+                    placeholder="Artista"
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: COLORS.textSecondary, marginBottom: 4 }}>
+                    Álbum o carpeta
+                  </div>
+                  <input
+                    className="modal-input"
+                    value={editAlbum}
+                    onChange={(e) => setEditAlbum(e.target.value)}
+                    placeholder="Álbum"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSaveMetadata()}
+                  style={{
+                    marginTop: 4,
+                    background: COLORS.cyan,
+                    color: '#07070D',
+                    borderRadius: 12,
+                    padding: '12px 16px',
+                    fontSize: 14.5,
+                    fontWeight: 800,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <Check size={18} />
+                  Guardar cambios
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      <LyricsModal
+        visible={Boolean(lyricsTrack)}
+        track={lyricsTrack}
+        onClose={() => setLyricsTrack(null)}
+      />
+    </>
   );
 }
-
-function ActionItem({
-  icon,
-  label,
-  color = COLORS.text,
-  onPress,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-  color?: string;
-  onPress: () => void;
-}) {
-  return (
-    <TouchableOpacity style={styles.actionRow} onPress={onPress}>
-      <Ionicons name={icon} size={22} color={color} />
-      <Text style={[styles.actionLabel, { color }]}>{label}</Text>
-    </TouchableOpacity>
-  );
-}
-
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.68)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: COLORS.surface,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingHorizontal: 20,
-    paddingBottom: 28,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderColor: COLORS.border,
-  },
-  handle: {
-    width: 42,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: COLORS.textMuted,
-    alignSelf: 'center',
-    marginBottom: 14,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  headerMeta: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  headerTitle: {
-    color: COLORS.text,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  headerArtist: {
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    marginTop: 2,
-  },
-  actionsList: {
-    marginTop: 8,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 13,
-    gap: 14,
-  },
-  actionLabel: {
-    fontSize: 15.5,
-    fontWeight: '500',
-  },
-  playlistPicker: {
-    marginTop: 12,
-    maxHeight: 320,
-  },
-  pickerHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  backBtn: {
-    paddingRight: 10,
-  },
-  pickerTitle: {
-    color: COLORS.text,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  quickCreateRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
-  },
-  input: {
-    flex: 1,
-    backgroundColor: COLORS.bgElevated,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: COLORS.text,
-    fontSize: 14,
-  },
-  createBtn: {
-    backgroundColor: COLORS.cyan,
-    borderRadius: 12,
-    width: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  playlistScroll: {
-    maxHeight: 200,
-  },
-  emptyText: {
-    color: COLORS.textMuted,
-    textAlign: 'center',
-    paddingVertical: 20,
-    fontSize: 13,
-  },
-  playlistItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.05)',
-  },
-  playlistMeta: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  playlistName: {
-    color: COLORS.text,
-    fontSize: 14.5,
-    fontWeight: '600',
-  },
-  playlistCount: {
-    color: COLORS.textMuted,
-    fontSize: 12,
-  },
-});

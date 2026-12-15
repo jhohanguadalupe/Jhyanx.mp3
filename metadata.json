@@ -1,0 +1,5 @@
+{
+  "name": "Jhyanx.mp3",
+  "description": "Reproductor de música MP3 local, playlists, letras sincronizadas (.lrc), ecualizador de 5 bandas y hub personal de YouTube.",
+  "requestFramePermissions": []
+}

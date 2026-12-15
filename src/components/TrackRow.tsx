@@ -1,7 +1,5 @@
-import React, { useState } from 'react';
-import { Image, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
+import React from 'react';
+import { Heart, MoreVertical } from 'lucide-react';
 import { COLORS } from '../theme/colors';
 import type { Track } from '../types/music';
 import { formatDuration } from '../utils/formatters';
@@ -13,12 +11,9 @@ interface TrackRowProps {
   isPlaying: boolean;
   isFavorite: boolean;
   accentColor?: string;
-  onPress?: () => void;
-  onToggleFavorite?: () => void;
-  onMorePress?: () => void;
-  onPressTrack?: (track: Track) => void;
-  onToggleFavoriteId?: (trackId: string) => void;
-  onMoreTrack?: (track: Track) => void;
+  onPress: (track: Track) => void;
+  onToggleFavorite: (trackId: string) => void;
+  onMore: (track: Track) => void;
 }
 
 export const TrackRow = React.memo(function TrackRow({
@@ -26,193 +21,95 @@ export const TrackRow = React.memo(function TrackRow({
   isActive,
   isPlaying,
   isFavorite,
-  accentColor = COLORS.cyan,
   onPress,
   onToggleFavorite,
-  onMorePress,
-  onPressTrack,
-  onToggleFavoriteId,
-  onMoreTrack,
+  onMore,
 }: TrackRowProps) {
-  const [focused, setFocused] = useState(false);
-
   return (
-    <TouchableOpacity
-      style={[
-        styles.row,
-        Platform.isTV && focused && styles.rowFocused,
-        { borderColor: isActive ? `${accentColor}AA` : `${accentColor}26` },
-        isActive && [styles.activeRow, { shadowColor: accentColor }],
-      ]}
-      onPress={() => (onPressTrack ? onPressTrack(track) : onPress?.())}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-      accessibilityRole="button"
-      accessibilityLabel={`${track.title}, ${track.artist}`}
-      activeOpacity={0.82}
+    <div
+      className={`track-row ${isActive ? 'track-row-active' : ''}`}
+      style={{
+        borderColor: isActive ? 'var(--accent-aa, #00F0FFAA)' : 'var(--accent-26, #00F0FF26)',
+        boxShadow: isActive ? '0 0 18px var(--accent-24, #00F0FF24)' : undefined,
+      }}
+      onClick={() => onPress(track)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onPress(track);
+        }
+      }}
+      aria-label={`${track.title}, ${track.artist}`}
     >
       {track.artworkUri ? (
         <>
-          <Image
-            source={{ uri: track.artworkUri }}
-            style={styles.bgPhoto}
-            resizeMode="cover"
-            blurRadius={2}
-            fadeDuration={0}
-          />
-          <LinearGradient
-            colors={
-              isActive
-                ? ['rgba(5, 5, 10, 0.64)', 'rgba(8, 10, 18, 0.5)', 'rgba(5, 5, 10, 0.36)']
-                : ['rgba(5, 5, 10, 0.72)', 'rgba(8, 10, 18, 0.56)', 'rgba(5, 5, 10, 0.4)']
-            }
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-            style={styles.bgScrim}
+          <img className="track-bg-photo" src={track.artworkUri} alt="" />
+          <div
+            className="track-bg-scrim"
+            style={{
+              background: isActive
+                ? 'linear-gradient(90deg, rgba(5,5,10,0.68) 0%, rgba(8,10,18,0.42) 55%, rgba(5,5,10,0.22) 100%)'
+                : 'linear-gradient(90deg, rgba(5,5,10,0.76) 0%, rgba(8,10,18,0.48) 55%, rgba(5,5,10,0.28) 100%)',
+            }}
           />
         </>
       ) : null}
 
-      <ArtworkTile
-        colors={track.gradientColors}
-        artworkUri={track.artworkUri}
-        size={54}
-        borderRadius={12}
-        isPlaying={isActive && isPlaying}
-        accentColor={accentColor}
-      />
+      <div style={{ position: 'relative', zIndex: 1 }}>
+        <ArtworkTile
+          colors={track.gradientColors}
+          artworkUri={track.artworkUri}
+          size={54}
+          borderRadius={12}
+          isPlaying={isActive && isPlaying}
+        />
+      </div>
 
-      <View style={styles.meta}>
-        <Text
-          style={[styles.title, isActive && { color: accentColor }]}
-          numberOfLines={1}
+      <div className="track-meta">
+        <div
+          className="track-title"
+          style={isActive ? { color: 'var(--accent, #00F0FF)' } : undefined}
         >
           {track.title}
-        </Text>
-        <View style={styles.subtitleRow}>
-          <Text style={styles.artist} numberOfLines={1}>
-            {track.artist}
-          </Text>
+        </div>
+        <div className="track-sub-row">
+          <span className="track-artist">{track.artist}</span>
           {track.duration > 0 ? (
-            <View style={styles.durationPill}>
-              <Text style={styles.duration}>{formatDuration(track.duration)}</Text>
-            </View>
+            <span className="duration-pill">{formatDuration(track.duration)}</span>
           ) : null}
-        </View>
-      </View>
+        </div>
+      </div>
 
-      <TouchableOpacity
-        style={[styles.iconBtn, isFavorite && styles.iconBtnFav]}
-        onPress={() =>
-          onToggleFavoriteId ? onToggleFavoriteId(track.id) : onToggleFavorite?.()
-        }
-        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      <button
+        type="button"
+        className="track-icon-btn"
+        style={isFavorite ? { background: 'rgba(255, 46, 147, 0.16)' } : undefined}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleFavorite(track.id);
+        }}
+        aria-label={isFavorite ? 'Quitar de favoritas' : 'Agregar a favoritas'}
       >
-        <Ionicons
-          name={isFavorite ? 'heart' : 'heart-outline'}
-          size={19}
+        <Heart
+          size={18}
           color={isFavorite ? COLORS.magenta : COLORS.textMuted}
+          fill={isFavorite ? COLORS.magenta : 'none'}
         />
-      </TouchableOpacity>
+      </button>
 
-      <TouchableOpacity
-        style={styles.iconBtn}
-        onPress={() => (onMoreTrack ? onMoreTrack(track) : onMorePress?.())}
-        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      <button
+        type="button"
+        className="track-icon-btn"
+        onClick={(e) => {
+          e.stopPropagation();
+          onMore(track);
+        }}
+        aria-label="Más opciones"
       >
-        <Ionicons name="ellipsis-vertical" size={18} color={COLORS.textSecondary} />
-      </TouchableOpacity>
-    </TouchableOpacity>
+        <MoreVertical size={18} color={COLORS.textSecondary} />
+      </button>
+    </div>
   );
-});
-
-const styles = StyleSheet.create({
-  row: {
-    position: 'relative',
-    overflow: 'hidden',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 17,
-    marginBottom: 8,
-    backgroundColor: 'rgba(13, 14, 23, 0.85)',
-    borderWidth: 1.15,
-    borderColor: 'rgba(255,255,255,0.1)',
-  },
-  rowFocused: {
-    borderColor: COLORS.cyan,
-    borderWidth: 2.5,
-    backgroundColor: 'rgba(255,255,255,0.1)',
-    transform: [{ scale: 1.015 }],
-  },
-  activeRow: {
-    backgroundColor: COLORS.surfaceHighlight,
-    shadowOpacity: 0.16,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  bgPhoto: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: '100%',
-    height: '100%',
-    opacity: 0.64,
-  },
-  bgScrim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: '100%',
-    height: '100%',
-  },
-  meta: {
-    flex: 1,
-    marginLeft: 13,
-    marginRight: 8,
-  },
-  title: {
-    color: COLORS.text,
-    fontSize: 15,
-    fontWeight: '700',
-    letterSpacing: -0.2,
-    textShadowColor: 'rgba(0, 0, 0, 0.75)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 3,
-  },
-  subtitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 4,
-    gap: 6,
-  },
-  artist: {
-    color: '#CBD0EB',
-    fontSize: 12.5,
-    flexShrink: 1,
-  },
-  durationPill: {
-    backgroundColor: 'rgba(5, 5, 10, 0.55)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-  },
-  duration: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconBtnFav: {
-    backgroundColor: 'rgba(255, 46, 147, 0.16)',
-  },
 });
