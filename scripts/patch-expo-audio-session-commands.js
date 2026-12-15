@@ -461,6 +461,11 @@ const patchedArtworkBlock = `  private fun decodeScaledArtwork(rawBytes: ByteArr
     if (url != currentArtworkUrl) {
       currentArtworkUrl = url
       artworkLoadJob?.cancel()
+      // Clear the previous track's cover before publishing new metadata. This
+      // prevents the notification from pairing a new title with stale artwork.
+      currentArtwork = null
+      currentArtworkData = null
+      sessionMetadataPlayer?.updateArtworkData(null)
 
       artworkLoadJob = scope.launch {
         try {
@@ -525,6 +530,52 @@ if (!controlsSource.includes('decodeScaledArtwork')) {
     throw new Error('expo-audio AudioControlsService.kt artwork block changed; review and update patch.');
   }
   controlsSource = controlsSource.replace(originalArtworkBlock, patchedArtworkBlock);
+}
+
+const artworkClearNeedle = `      currentArtworkUrl = url
+      artworkLoadJob?.cancel()
+
+      artworkLoadJob = scope.launch {`;
+const artworkClearReplacement = `      currentArtworkUrl = url
+      artworkLoadJob?.cancel()
+      // Clear the previous track's cover before publishing new metadata. This
+      // prevents the notification from pairing a new title with stale artwork.
+      currentArtwork = null
+      currentArtworkData = null
+      sessionMetadataPlayer?.updateArtworkData(null)
+
+      artworkLoadJob = scope.launch {`;
+if (!controlsSource.includes("Clear the previous track's cover before publishing new metadata")) {
+  if (!controlsSource.includes(artworkClearNeedle)) {
+    throw new Error('expo-audio artwork loading block changed; review the stale-artwork fix.');
+  }
+  controlsSource = controlsSource.replace(artworkClearNeedle, artworkClearReplacement);
+}
+
+const originalMetadataUpdateBlock = `  private fun updateMetadataInternal(playable: LockScreenPlayable, metadata: Metadata?) {
+    if (playable != currentPlayable || metadata == currentMetadata) {
+      return
+    }
+    currentMetadata = metadata
+    sessionMetadataPlayer?.updateMetadata(metadata)
+    updateArtwork(metadata)
+  }`;
+const synchronizedMetadataUpdateBlock = `  private fun updateMetadataInternal(playable: LockScreenPlayable, metadata: Metadata?) {
+    if (playable != currentPlayable || metadata == currentMetadata) {
+      return
+    }
+    currentMetadata = metadata
+    // Clear the previous image before changing the session title/artist. The
+    // new cover is applied later by the guarded artwork callback.
+    updateArtwork(metadata, postUpdate = false)
+    sessionMetadataPlayer?.updateMetadata(metadata)
+    postOrStartForegroundNotification(startInForeground = false)
+  }`;
+if (!controlsSource.includes('updateArtwork(metadata, postUpdate = false)\n    sessionMetadataPlayer?.updateMetadata(metadata)')) {
+  if (!controlsSource.includes(originalMetadataUpdateBlock)) {
+    throw new Error('expo-audio metadata update block changed; review the lock-screen artwork sync patch.');
+  }
+  controlsSource = controlsSource.replace(originalMetadataUpdateBlock, synchronizedMetadataUpdateBlock);
 }
 
 fs.writeFileSync(controlsServicePath, controlsSource);
