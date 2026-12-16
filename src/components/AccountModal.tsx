@@ -15,16 +15,24 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import Slider from '@react-native-community/slider';
 import { ACCENT_THEMES, useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import { GoogleSignInButton } from './OAuthButtons';
+import {
+  clampInterfaceScale,
+  getInterfaceScale,
+  INTERFACE_SCALE_MAX,
+  INTERFACE_SCALE_MIN,
+  INTERFACE_SIZE_PRESETS,
+} from '../utils/interfaceScale';
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5];
 const INTERFACE_SIZE_OPTIONS = [
-  { id: 'small', label: 'Pequeño' },
-  { id: 'medium', label: 'Mediano' },
-  { id: 'large', label: 'Grande' },
+  { id: 'small', label: 'Pequeño', scale: INTERFACE_SIZE_PRESETS.small },
+  { id: 'medium', label: 'Mediano', scale: INTERFACE_SIZE_PRESETS.medium },
+  { id: 'large', label: 'Grande', scale: INTERFACE_SIZE_PRESETS.large },
 ] as const;
 
 export function AccountModal() {
@@ -74,16 +82,20 @@ export function AccountModal() {
   const [showDeveloperKeys, setShowDeveloperKeys] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const [showWebsiteToast, setShowWebsiteToast] = useState(false);
+  const [interfaceScaleDraft, setInterfaceScaleDraft] = useState(() => getInterfaceScale(appPrefs));
 
   useEffect(() => {
     if (isAccountModalOpen) {
       setDraftGoogleWeb(googleWebClientId);
       setDraftGoogleAndroid(googleAndroidClientId);
       setDraftName(appPrefs.customDisplayName);
+      setInterfaceScaleDraft(getInterfaceScale(appPrefs));
       setInlineNotice(null);
     }
   }, [
     appPrefs.customDisplayName,
+    appPrefs.interfaceScale,
+    appPrefs.interfaceSize,
     googleAndroidClientId,
     googleWebClientId,
     isAccountModalOpen,
@@ -473,7 +485,7 @@ export function AccountModal() {
               <Text style={styles.fieldLabel}>Tamaño de interfaz</Text>
               <View style={styles.interfaceSizeRow}>
                 {INTERFACE_SIZE_OPTIONS.map((option) => {
-                  const active = appPrefs.interfaceSize === option.id;
+                  const active = Math.abs(interfaceScaleDraft - option.scale) < 0.015;
                   return (
                     <TouchableOpacity
                       key={option.id}
@@ -484,7 +496,13 @@ export function AccountModal() {
                           backgroundColor: `${accentColor}18`,
                         },
                       ]}
-                      onPress={() => updateAppPrefs({ interfaceSize: option.id })}
+                      onPress={() => {
+                        setInterfaceScaleDraft(option.scale);
+                        void updateAppPrefs({
+                          interfaceSize: option.id,
+                          interfaceScale: option.scale,
+                        });
+                      }}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
                     >
@@ -499,6 +517,45 @@ export function AccountModal() {
                     </TouchableOpacity>
                   );
                 })}
+              </View>
+              <View style={styles.interfaceScaleHeader}>
+                <Text style={styles.interfaceScaleLabel}>Ajuste fino</Text>
+                <Text style={[styles.interfaceScaleValue, { color: accentColor }]}>
+                  {interfaceScaleDraft.toFixed(2)}×
+                </Text>
+              </View>
+              <View style={styles.interfaceScaleSliderRow}>
+                <Text style={styles.interfaceScaleBound}>0.75×</Text>
+                <Slider
+                  style={styles.interfaceScaleSlider}
+                  minimumValue={INTERFACE_SCALE_MIN}
+                  maximumValue={INTERFACE_SCALE_MAX}
+                  step={0.01}
+                  value={interfaceScaleDraft}
+                  minimumTrackTintColor={accentColor}
+                  maximumTrackTintColor={COLORS.border}
+                  thumbTintColor={accentColor}
+                  onValueChange={(value) => setInterfaceScaleDraft(clampInterfaceScale(value))}
+                  onSlidingComplete={(value) => {
+                    const scale = clampInterfaceScale(value);
+                    const preset = INTERFACE_SIZE_OPTIONS.find(
+                      (option) => Math.abs(option.scale - scale) < 0.015
+                    );
+                    setInterfaceScaleDraft(scale);
+                    void updateAppPrefs({
+                      interfaceScale: scale,
+                      ...(preset ? { interfaceSize: preset.id } : {}),
+                    });
+                  }}
+                  accessibilityLabel="Tamaño de toda la interfaz"
+                  accessibilityValue={{
+                    min: INTERFACE_SCALE_MIN,
+                    max: INTERFACE_SCALE_MAX,
+                    now: interfaceScaleDraft,
+                    text: `${Math.round(interfaceScaleDraft * 100)} por ciento`,
+                  }}
+                />
+                <Text style={styles.interfaceScaleBound}>1.35×</Text>
               </View>
             </View>
 
@@ -841,6 +898,35 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontWeight: '700',
     fontSize: 12,
+  },
+  interfaceScaleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+  },
+  interfaceScaleLabel: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  interfaceScaleValue: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  interfaceScaleSliderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  interfaceScaleSlider: {
+    flex: 1,
+    height: 34,
+  },
+  interfaceScaleBound: {
+    color: COLORS.textMuted,
+    fontSize: 9.5,
+    fontWeight: '600',
   },
   statsLine: {
     color: COLORS.textSecondary,

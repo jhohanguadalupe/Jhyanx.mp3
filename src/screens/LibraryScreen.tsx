@@ -7,13 +7,13 @@ import {
   ListRenderItemInfo,
   Platform,
   StyleSheet,
-  Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import { InterfaceScaleContext, InterfaceScaledText as Text } from '../components/InterfaceScale';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
@@ -21,6 +21,7 @@ import type { Track } from '../types/music';
 import { AccountAvatarButton } from '../components/AccountAvatarButton';
 import { TrackActionsModal } from '../components/TrackActionsModal';
 import { TrackRow } from '../components/TrackRow';
+import { getInterfaceScale } from '../utils/interfaceScale';
 
 type LibraryFilter = 'all' | 'favorites' | 'recent';
 type SortOrder = 'modified' | 'alpha';
@@ -67,8 +68,8 @@ export function LibraryScreen() {
   prefetchMetadataRef.current = prefetchTrackMetadata;
 
   const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
-  const librarySizeScale =
-    appPrefs.interfaceSize === 'small' ? 0.82 : appPrefs.interfaceSize === 'large' ? 1.25 : 1;
+  const librarySizeScale = getInterfaceScale(appPrefs);
+  const brandPillScale = librarySizeScale * 1.1;
 
   // These callbacks stay stable while playback position updates every few
   // hundred milliseconds, so the large music list does not redraw needlessly.
@@ -229,24 +230,44 @@ export function LibraryScreen() {
   );
 
   return (
+    <InterfaceScaleContext.Provider value={librarySizeScale}>
     <View style={styles.container}>
       {/* Hero Header */}
       <LinearGradient
         colors={[`${accentColor}12`, 'rgba(157, 78, 221, 0.04)', 'transparent']}
         locations={[0, 0.55, 1]}
-        style={[styles.hero, { borderColor: `${accentColor}28` }]}
+        style={[styles.hero, {
+          borderColor: `${accentColor}28`,
+          marginHorizontal: 8 * librarySizeScale,
+          marginTop: 6 * librarySizeScale,
+          paddingHorizontal: 10 * librarySizeScale,
+          paddingTop: 8 * librarySizeScale,
+          paddingBottom: 8 * librarySizeScale,
+          borderRadius: 18 * librarySizeScale,
+        }]}
       >
-        <View style={styles.headerRow}>
-          <View style={{ flex: 1, paddingRight: 8 }}>
-            <View style={[styles.brandPill, { borderColor: `${accentColor}44`, backgroundColor: `${accentColor}16` }]}>
+        <View style={[styles.headerRow, { marginBottom: 8 * librarySizeScale }]}>
+          <View style={{ flex: 1, paddingRight: 8 * librarySizeScale }}>
+            <View style={[styles.brandPill, {
+              borderColor: `${accentColor}44`,
+              backgroundColor: `${accentColor}16`,
+              gap: 6 * brandPillScale,
+              paddingHorizontal: 9 * brandPillScale,
+              paddingVertical: 3 * brandPillScale,
+              marginBottom: 3 * brandPillScale,
+            }]}>
               <Image
                 source={require('../../assets/icon.png')}
-                style={styles.brandIcon}
+                style={[styles.brandIcon, {
+                  width: 18 * brandPillScale,
+                  height: 18 * brandPillScale,
+                  borderRadius: 4 * brandPillScale,
+                }]}
                 resizeMode="cover"
                 accessible={false}
               />
-              <View style={[styles.brandDot, { backgroundColor: accentColor }]} />
-              <Text style={[styles.brand, { color: accentColor }]} numberOfLines={1}>
+              <View style={[styles.brandDot, { backgroundColor: accentColor, width: 6 * brandPillScale, height: 6 * brandPillScale, borderRadius: 3 * brandPillScale }]} />
+              <Text style={[styles.brand, { color: accentColor, fontSize: 11.22 }]} numberOfLines={1}>
                 {appPrefs.showGreeting
                   ? `JHYANX.MP3 • HOLA, ${displayName.toUpperCase()}`
                   : 'JHYANX.MP3'}
@@ -254,14 +275,20 @@ export function LibraryScreen() {
             </View>
             <Text style={styles.heading}>Tu Música</Text>
           </View>
-          <View style={styles.headerActions}>
-            <AccountAvatarButton />
+          <View style={[styles.headerActions, { gap: 7 * librarySizeScale }]}>
+            <AccountAvatarButton sizeScale={librarySizeScale} />
           </View>
         </View>
 
         {/* Search Input */}
-        <View style={[styles.searchBox, { borderColor: `${accentColor}2C` }]}>
-          <Ionicons name="search" size={17} color={COLORS.textMuted} />
+        <View style={[styles.searchBox, {
+          borderColor: `${accentColor}2C`,
+          borderRadius: 13 * librarySizeScale,
+          paddingHorizontal: 10 * librarySizeScale,
+          paddingVertical: 7 * librarySizeScale,
+          gap: 7 * librarySizeScale,
+        }]}>
+          <Ionicons name="search" size={17 * librarySizeScale} color={COLORS.textMuted} />
           <TextInput
             style={styles.searchInput}
             placeholder="Buscar canción, artista o álbum..."
@@ -271,22 +298,28 @@ export function LibraryScreen() {
           />
           {search ? (
             <TouchableOpacity onPress={() => setSearch('')}>
-              <Ionicons name="close-circle" size={18} color={COLORS.textMuted} />
+              <Ionicons name="close-circle" size={18 * librarySizeScale} color={COLORS.textMuted} />
             </TouchableOpacity>
           ) : null}
         </View>
 
         {/* Quick Actions Row */}
-        <View style={styles.quickRow}>
+        <View style={[styles.quickRow, { gap: 6 * librarySizeScale, marginTop: 7 * librarySizeScale }]}>
           <TouchableOpacity
             style={[
               styles.sortTrigger,
-              { borderColor: showSortMenu ? accentColor : `${accentColor}44` },
+              {
+                borderColor: showSortMenu ? accentColor : `${accentColor}44`,
+                gap: 4 * librarySizeScale,
+                borderRadius: 12 * librarySizeScale,
+                paddingHorizontal: 7 * librarySizeScale,
+                paddingVertical: 6 * librarySizeScale,
+              },
             ]}
             onPress={() => setShowSortMenu((prev) => !prev)}
             activeOpacity={0.8}
           >
-            <Ionicons name="swap-vertical" size={14} color={accentColor} />
+            <Ionicons name="swap-vertical" size={14 * librarySizeScale} color={accentColor} />
             <Text style={styles.sortTriggerText} numberOfLines={1}>
               Ordenar por:{' '}
               <Text style={{ color: accentColor, fontWeight: '800' }}>
@@ -295,14 +328,14 @@ export function LibraryScreen() {
             </Text>
             <Ionicons
               name={showSortMenu ? 'chevron-up' : 'chevron-down'}
-              size={14}
+              size={14 * librarySizeScale}
               color={COLORS.textSecondary}
             />
           </TouchableOpacity>
 
-          <View style={styles.playbackActions}>
+          <View style={[styles.playbackActions, { gap: 5 * librarySizeScale }]}>
             <TouchableOpacity
-              style={styles.iconOnlyAction}
+              style={[styles.iconOnlyAction, { width: 32 * librarySizeScale, height: 32 * librarySizeScale, borderRadius: 11 * librarySizeScale }]}
               onPress={() => scanDeviceAudio(true)}
               disabled={isScanning}
               accessibilityRole="button"
@@ -311,11 +344,11 @@ export function LibraryScreen() {
               {isScanning ? (
                 <ActivityIndicator size="small" color={accentColor} />
               ) : (
-                <Ionicons name="refresh" size={15} color={accentColor} />
+                <Ionicons name="refresh" size={15 * librarySizeScale} color={accentColor} />
               )}
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.iconOnlyAction}
+              style={[styles.iconOnlyAction, { width: 32 * librarySizeScale, height: 32 * librarySizeScale, borderRadius: 11 * librarySizeScale }]}
               onPress={handlePlayAll}
               disabled={filteredTracks.length === 0}
               accessibilityRole="button"
@@ -323,13 +356,13 @@ export function LibraryScreen() {
             >
               <Ionicons
                 name="play"
-                size={15}
+                size={15 * librarySizeScale}
                 color={filteredTracks.length === 0 ? COLORS.textMuted : accentColor}
               />
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.iconOnlyAction}
+              style={[styles.iconOnlyAction, { width: 32 * librarySizeScale, height: 32 * librarySizeScale, borderRadius: 11 * librarySizeScale }]}
               onPress={handleShufflePlay}
               disabled={filteredTracks.length === 0}
               accessibilityRole="button"
@@ -337,7 +370,7 @@ export function LibraryScreen() {
             >
               <Ionicons
                 name="shuffle"
-                size={16}
+                size={16 * librarySizeScale}
                 color={filteredTracks.length === 0 ? COLORS.textMuted : COLORS.magenta}
               />
             </TouchableOpacity>
@@ -345,10 +378,17 @@ export function LibraryScreen() {
         </View>
 
         {showSortMenu ? (
-          <View style={[styles.sortDropdown, { borderColor: `${accentColor}55` }]}>
+          <View style={[styles.sortDropdown, {
+            borderColor: `${accentColor}55`,
+            marginTop: 7 * librarySizeScale,
+            borderRadius: 14 * librarySizeScale,
+            padding: 5 * librarySizeScale,
+            gap: 4 * librarySizeScale,
+          }]}>
             <TouchableOpacity
               style={[
                 styles.sortOption,
+                { gap: 9 * librarySizeScale, paddingHorizontal: 11 * librarySizeScale, paddingVertical: 9 * librarySizeScale, borderRadius: 10 * librarySizeScale },
                 sortBy === 'modified' && { backgroundColor: `${accentColor}1A` },
               ]}
               onPress={() => {
@@ -358,7 +398,7 @@ export function LibraryScreen() {
             >
               <Ionicons
                 name="time-outline"
-                size={16}
+                size={16 * librarySizeScale}
                 color={sortBy === 'modified' ? accentColor : COLORS.textSecondary}
               />
               <Text
@@ -370,13 +410,14 @@ export function LibraryScreen() {
                 Por fecha de modificación
               </Text>
               {sortBy === 'modified' ? (
-                <Ionicons name="checkmark" size={16} color={accentColor} />
+                <Ionicons name="checkmark" size={16 * librarySizeScale} color={accentColor} />
               ) : null}
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[
                 styles.sortOption,
+                { gap: 9 * librarySizeScale, paddingHorizontal: 11 * librarySizeScale, paddingVertical: 9 * librarySizeScale, borderRadius: 10 * librarySizeScale },
                 sortBy === 'alpha' && { backgroundColor: `${accentColor}1A` },
               ]}
               onPress={() => {
@@ -386,7 +427,7 @@ export function LibraryScreen() {
             >
               <Ionicons
                 name="text-outline"
-                size={16}
+                size={16 * librarySizeScale}
                 color={sortBy === 'alpha' ? accentColor : COLORS.textSecondary}
               />
               <Text
@@ -398,14 +439,14 @@ export function LibraryScreen() {
                 Por orden alfabético (A–Z)
               </Text>
               {sortBy === 'alpha' ? (
-                <Ionicons name="checkmark" size={16} color={accentColor} />
+                <Ionicons name="checkmark" size={16 * librarySizeScale} color={accentColor} />
               ) : null}
             </TouchableOpacity>
           </View>
         ) : null}
 
         {/* Filter Chips */}
-        <View style={styles.filterRow}>
+        <View style={[styles.filterRow, { gap: 6 * librarySizeScale, marginTop: 8 * librarySizeScale }]}>
           {(
             [
               { id: 'all', label: `Todas (${allTracks.length})` },
@@ -419,6 +460,7 @@ export function LibraryScreen() {
                 key={chip.id}
                 style={[
                   styles.filterChip,
+                  { paddingHorizontal: 10 * librarySizeScale, paddingVertical: 5 * librarySizeScale, borderRadius: 20 * librarySizeScale },
                   active && {
                     backgroundColor: `${accentColor}22`,
                     borderColor: accentColor,
@@ -441,7 +483,7 @@ export function LibraryScreen() {
       </LinearGradient>
 
       {scanError ? (
-        <View style={styles.bannerError}>
+        <View style={[styles.bannerError, { marginHorizontal: 16 * librarySizeScale, marginBottom: 8 * librarySizeScale, padding: 10 * librarySizeScale, borderRadius: 12 * librarySizeScale }]}>
           <Text style={styles.bannerErrorText}>{scanError}</Text>
         </View>
       ) : null}
@@ -449,7 +491,11 @@ export function LibraryScreen() {
       <FlatList
         data={filteredTracks}
         keyExtractor={trackKeyExtractor}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[styles.listContent, {
+          paddingHorizontal: 12 * librarySizeScale,
+          paddingTop: 6 * librarySizeScale,
+          paddingBottom: 24 * librarySizeScale,
+        }]}
         renderItem={renderTrackItem}
         onViewableItemsChanged={onViewableItemsChanged}
         viewabilityConfig={viewabilityConfig}
@@ -459,8 +505,8 @@ export function LibraryScreen() {
         updateCellsBatchingPeriod={50}
         windowSize={5}
         ListEmptyComponent={
-          <View style={styles.emptyCard}>
-            <Ionicons name="disc-outline" size={48} color={COLORS.cyan} />
+          <View style={[styles.emptyCard, { marginTop: 24 * librarySizeScale, padding: 24 * librarySizeScale, borderRadius: 20 * librarySizeScale, gap: 10 * librarySizeScale }]}>
+            <Ionicons name="disc-outline" size={48 * librarySizeScale} color={COLORS.cyan} />
             <Text style={styles.emptyTitle}>
               {permissionStatus === 'expo-go-restricted' && filter === 'all'
                 ? 'Importa tus canciones en Expo Go'
@@ -477,18 +523,18 @@ export function LibraryScreen() {
             </Text>
             {permissionStatus === 'expo-go-restricted' && filter === 'all' ? (
               <TouchableOpacity
-                style={styles.grantBtn}
+                style={[styles.grantBtn, { marginTop: 6 * librarySizeScale, gap: 8 * librarySizeScale, paddingHorizontal: 18 * librarySizeScale, paddingVertical: 11 * librarySizeScale, borderRadius: 14 * librarySizeScale }]}
                 onPress={Platform.OS === 'web' ? handleImportFiles : handleImportFolder}
               >
-                <Ionicons name="folder-open" size={18} color="#07070D" />
+                <Ionicons name="folder-open" size={18 * librarySizeScale} color="#07070D" />
                 <Text style={styles.grantBtnText}>Permitir carpeta e importar MP3</Text>
               </TouchableOpacity>
             ) : permissionStatus !== 'granted' && filter === 'all' ? (
               <TouchableOpacity
-                style={styles.grantBtn}
+                style={[styles.grantBtn, { marginTop: 6 * librarySizeScale, gap: 8 * librarySizeScale, paddingHorizontal: 18 * librarySizeScale, paddingVertical: 11 * librarySizeScale, borderRadius: 14 * librarySizeScale }]}
                 onPress={() => scanDeviceAudio(true)}
               >
-                <Ionicons name="musical-notes" size={18} color="#07070D" />
+                <Ionicons name="musical-notes" size={18 * librarySizeScale} color="#07070D" />
                 <Text style={styles.grantBtnText}>Permitir acceso a música</Text>
               </TouchableOpacity>
             ) : null}
@@ -502,6 +548,7 @@ export function LibraryScreen() {
       />
 
     </View>
+    </InterfaceScaleContext.Provider>
   );
 }
 

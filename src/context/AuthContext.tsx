@@ -37,6 +37,7 @@ import {
   requestSilentGoogleWebToken,
 } from '../services/googleWebAuth';
 import { COLORS } from '../theme/colors';
+import { clampInterfaceScale, INTERFACE_SIZE_PRESETS } from '../utils/interfaceScale';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -83,6 +84,7 @@ export interface AppPreferences {
   showGreeting: boolean;
   defaultPlaybackRate: number;
   interfaceSize: InterfaceSize;
+  interfaceScale: number;
 }
 
 const DEFAULT_APP_PREFS: AppPreferences = {
@@ -92,6 +94,7 @@ const DEFAULT_APP_PREFS: AppPreferences = {
   showGreeting: true,
   defaultPlaybackRate: 1.0,
   interfaceSize: 'medium',
+  interfaceScale: INTERFACE_SIZE_PRESETS.medium,
 };
 
 function lerpHexColor(hexA: string, hexB: string, t: number): string {
@@ -495,7 +498,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     AsyncStorage.getItem(`${STORAGE_KEYS.APP_PREFS_PREFIX}${profileKey}`)
       .then((raw) => {
         if (raw) {
-          setAppPrefs({ ...DEFAULT_APP_PREFS, ...JSON.parse(raw) });
+          const savedPrefs = JSON.parse(raw) as Partial<AppPreferences>;
+          const legacyScale =
+            savedPrefs.interfaceSize === 'small'
+              ? INTERFACE_SIZE_PRESETS.small
+              : savedPrefs.interfaceSize === 'large'
+                ? INTERFACE_SIZE_PRESETS.large
+                : INTERFACE_SIZE_PRESETS.medium;
+          setAppPrefs({
+            ...DEFAULT_APP_PREFS,
+            ...savedPrefs,
+            interfaceScale:
+              typeof savedPrefs.interfaceScale === 'number' && Number.isFinite(savedPrefs.interfaceScale)
+                ? clampInterfaceScale(savedPrefs.interfaceScale)
+                : legacyScale,
+          });
         } else {
           setAppPrefs(DEFAULT_APP_PREFS);
         }
@@ -940,8 +957,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const updateAppPrefs = useCallback(
     async (patch: Partial<AppPreferences>) => {
       const profileKey = googleProfile?.id || 'guest';
+      const safePatch =
+        typeof patch.interfaceScale === 'number'
+          ? { ...patch, interfaceScale: clampInterfaceScale(patch.interfaceScale) }
+          : patch;
       setAppPrefs((prev) => {
-        const next = { ...prev, ...patch };
+        const next = { ...prev, ...safePatch };
         AsyncStorage.setItem(
           `${STORAGE_KEYS.APP_PREFS_PREFIX}${profileKey}`,
           JSON.stringify(next)

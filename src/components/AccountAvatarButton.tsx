@@ -4,21 +4,31 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { COLORS } from '../theme/colors';
 
-export function AccountAvatarButton() {
+export function AccountAvatarButton({ sizeScale = 1 }: { sizeScale?: number }) {
   const { googleProfile, accentColor, openAccountModal } = useAuth();
+  const buttonSize = Math.round(38 * sizeScale);
 
   return (
     <TouchableOpacity
-      style={[styles.btn, { borderColor: accentColor, shadowColor: accentColor }]}
+      style={[
+        styles.btn,
+        {
+          width: buttonSize,
+          height: buttonSize,
+          borderRadius: buttonSize / 2,
+          borderColor: accentColor,
+          shadowColor: accentColor,
+        },
+      ]}
       onPress={openAccountModal}
       activeOpacity={0.8}
     >
       {googleProfile?.picture ? (
-        <Image source={{ uri: googleProfile.picture }} style={styles.img} />
+        <Image source={{ uri: googleProfile.picture }} style={{ width: buttonSize, height: buttonSize }} />
       ) : (
         <Ionicons
           name={googleProfile ? 'person' : 'person-circle-outline'}
-          size={22}
+          size={Math.round(22 * sizeScale)}
           color={accentColor}
         />
       )}

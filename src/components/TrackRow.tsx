@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Image, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS } from '../theme/colors';
 import type { Track } from '../types/music';
 import { formatDuration } from '../utils/formatters';
@@ -68,19 +67,9 @@ export const TrackRow = React.memo(function TrackRow({
             source={{ uri: track.artworkUri }}
             style={styles.bgPhoto}
             resizeMode="cover"
-            blurRadius={2}
             fadeDuration={0}
           />
-          <LinearGradient
-            colors={
-              isActive
-                ? ['rgba(5, 5, 10, 0.64)', 'rgba(8, 10, 18, 0.5)', 'rgba(5, 5, 10, 0.36)']
-                : ['rgba(5, 5, 10, 0.72)', 'rgba(8, 10, 18, 0.56)', 'rgba(5, 5, 10, 0.4)']
-            }
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-            style={styles.bgScrim}
-          />
+          <View style={styles.bgScrim} pointerEvents="none" />
         </>
       ) : null}
 
@@ -160,6 +149,7 @@ export const TrackRow = React.memo(function TrackRow({
 const styles = StyleSheet.create({
   row: {
     position: 'relative',
+    width: '100%',
     overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
@@ -184,11 +174,7 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   bgPhoto: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: '100%',
-    height: '100%',
+    ...StyleSheet.absoluteFill,
     opacity: 0.64,
   },
   bgScrim: {
@@ -197,6 +183,7 @@ const styles = StyleSheet.create({
     left: 0,
     width: '100%',
     height: '100%',
+    backgroundColor: 'rgba(5, 5, 10, 0.5)',
   },
   meta: {
     flex: 1,

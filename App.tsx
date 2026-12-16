@@ -23,10 +23,12 @@ import { PlaylistsScreen } from './src/screens/PlaylistsScreen';
 import { YouTubeMusicScreen } from './src/screens/YouTubeMusicScreen';
 import { COLORS } from './src/theme/colors';
 import type { MainTab } from './src/types/music';
+import { getInterfaceScale } from './src/utils/interfaceScale';
 
 function MainShell() {
   const { accentColor, appPrefs } = useAuth();
   const { setPlaybackRate } = usePlayer();
+  const interfaceSizeScale = getInterfaceScale(appPrefs);
 
   const isWeb = Platform.OS === 'web';
   const [activeTab, setActiveTab] = useState<MainTab>(isWeb ? 'youtube' : 'library');
@@ -92,7 +94,12 @@ function MainShell() {
       {!isWeb ? <MiniPlayer onOpenFullPlayer={() => setShowFullPlayer(true)} /> : null}
 
       {/* The web has only YouTube, so omit its fixed tab bar to free space for lists. */}
-      {!isWeb ? <View style={[styles.tabBar, { borderTopColor: `${accentColor}38` }]}>
+      {!isWeb ? <View style={[styles.tabBar, {
+        borderTopColor: `${accentColor}38`,
+        paddingTop: 8 * interfaceSizeScale,
+        paddingBottom: 9 * interfaceSizeScale,
+        paddingHorizontal: 8 * interfaceSizeScale,
+      }]}>
         {!isWeb ? (
           <>
             <TabButton
@@ -101,6 +108,7 @@ function MainShell() {
               label="Biblioteca"
               active={activeTab === 'library'}
               activeColor={accentColor}
+              sizeScale={interfaceSizeScale}
               onPress={() => setActiveTab('library')}
             />
             <TabButton
@@ -109,6 +117,7 @@ function MainShell() {
               label="Listas"
               active={activeTab === 'playlists'}
               activeColor={accentColor}
+              sizeScale={interfaceSizeScale}
               onPress={() => {
                 setPlaylistsSectionKey('playlists');
                 setActiveTab('playlists');
@@ -122,6 +131,7 @@ function MainShell() {
           label="YouTube"
           active={activeTab === 'youtube'}
           activeColor={COLORS.red}
+          sizeScale={interfaceSizeScale}
           onPress={() => setActiveTab('youtube')}
         />
       </View> : null}
@@ -146,6 +156,7 @@ function TabButton({
   label,
   active,
   activeColor = COLORS.cyan,
+  sizeScale = 1,
   onPress,
 }: {
   activeIcon: keyof typeof Ionicons.glyphMap;
@@ -153,13 +164,14 @@ function TabButton({
   label: string;
   active: boolean;
   activeColor?: string;
+  sizeScale?: number;
   onPress: () => void;
 }) {
   const [focused, setFocused] = useState(false);
 
   return (
     <TouchableOpacity
-      style={[styles.tabBtn, Platform.isTV && focused && styles.tabBtnFocused]}
+      style={[styles.tabBtn, { gap: 4 * sizeScale }, Platform.isTV && focused && styles.tabBtnFocused]}
       onPress={onPress}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
@@ -171,16 +183,17 @@ function TabButton({
       <View
         style={[
           styles.tabIconPill,
+          { width: 44 * sizeScale, height: 44 * sizeScale, borderRadius: 15 * sizeScale },
           active && { backgroundColor: `${activeColor}22`, borderColor: `${activeColor}55` },
         ]}
       >
         <Ionicons
           name={active ? activeIcon : inactiveIcon}
-          size={20}
+          size={24 * sizeScale}
           color={active ? activeColor : COLORS.textMuted}
         />
       </View>
-      <Text style={[styles.tabLabel, active && { color: activeColor, fontWeight: '700' }]}>
+      <Text style={[styles.tabLabel, { fontSize: 12.5 * sizeScale }, active && { color: activeColor, fontWeight: '700' }]}>
         {label}
       </Text>
     </TouchableOpacity>
@@ -248,8 +261,8 @@ const styles = StyleSheet.create({
     transform: [{ scale: 1.08 }],
   },
   tabIconPill: {
-    paddingHorizontal: 16,
-    paddingVertical: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRadius: 16,
     borderWidth: 1,
     borderColor: 'transparent',

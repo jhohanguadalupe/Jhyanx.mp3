@@ -1,27 +1,86 @@
-import React, { useMemo, useState } from 'react';
+import React, { useContext, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
-  Image,
+  Image as NativeImage,
   Modal,
   StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
+  TextInput as NativeTextInput,
+  TouchableOpacity as NativeTouchableOpacity,
+  View as NativeView,
+  type StyleProp,
+  type TextInputProps,
+  type ImageProps,
+  type ViewProps,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
+import { Ionicons as NativeIonicons } from '@expo/vector-icons';
+import { LinearGradient as NativeLinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import type { Playlist, Track } from '../types/music';
 import { AccountAvatarButton } from '../components/AccountAvatarButton';
 import { ArtworkTile } from '../components/ArtworkTile';
+import { InterfaceScaleContext, InterfaceScaledText as Text } from '../components/InterfaceScale';
 import { TrackActionsModal } from '../components/TrackActionsModal';
 import { TrackRow } from '../components/TrackRow';
+import { getInterfaceScale } from '../utils/interfaceScale';
 
 type SubView = 'playlists' | 'queue';
+
+function InterfaceScaledIcon(props: React.ComponentProps<typeof NativeIonicons>) {
+  const scale = useContext(InterfaceScaleContext);
+  const { size = 24, ...iconProps } = props;
+  return <NativeIonicons {...iconProps} size={size * scale} />;
+}
+
+const SCALED_DIMENSION_KEYS = [
+  'width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight',
+  'margin', 'marginHorizontal', 'marginVertical', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+  'padding', 'paddingHorizontal', 'paddingVertical', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+  'gap', 'rowGap', 'columnGap', 'borderRadius', 'borderWidth', 'borderTopWidth', 'borderRightWidth',
+  'borderBottomWidth', 'borderLeftWidth', 'top', 'right', 'bottom', 'left', 'fontSize', 'lineHeight', 'letterSpacing',
+] as const;
+
+function scaleLayoutStyle<T>(
+  style: StyleProp<T>,
+  scale: number
+): StyleProp<T> {
+  if (scale === 1 || !style) return style;
+  const flattened = StyleSheet.flatten(style as any) as Record<string, unknown> | undefined;
+  if (!flattened) return style;
+  const scaled: Record<string, unknown> = { ...flattened };
+  for (const key of SCALED_DIMENSION_KEYS) {
+    const value = scaled[key];
+    if (typeof value === 'number') scaled[key] = value * scale;
+  }
+  return scaled as T;
+}
+
+function InterfaceScaledView(props: ViewProps) {
+  const scale = useContext(InterfaceScaleContext);
+  return <NativeView {...props} style={scaleLayoutStyle(props.style, scale)} />;
+}
+
+function InterfaceScaledTouchableOpacity(props: React.ComponentProps<typeof NativeTouchableOpacity>) {
+  const scale = useContext(InterfaceScaleContext);
+  return <NativeTouchableOpacity {...props} style={scaleLayoutStyle(props.style, scale)} />;
+}
+
+function InterfaceScaledGradient(props: React.ComponentProps<typeof NativeLinearGradient>) {
+  const scale = useContext(InterfaceScaleContext);
+  return <NativeLinearGradient {...props} style={scaleLayoutStyle(props.style, scale)} />;
+}
+
+function InterfaceScaledTextInput(props: TextInputProps) {
+  const scale = useContext(InterfaceScaleContext);
+  return <NativeTextInput {...props} style={scaleLayoutStyle(props.style, scale)} />;
+}
+
+function InterfaceScaledImage(props: ImageProps) {
+  const scale = useContext(InterfaceScaleContext);
+  return <NativeImage {...props} style={scaleLayoutStyle(props.style, scale)} />;
+}
 
 export function PlaylistsScreen({
   initialSection = 'playlists',
@@ -29,8 +88,7 @@ export function PlaylistsScreen({
   initialSection?: SubView;
 }) {
   const { accentColor, appPrefs } = useAuth();
-  const trackSizeScale =
-    appPrefs.interfaceSize === 'small' ? 0.82 : appPrefs.interfaceSize === 'large' ? 1.25 : 1;
+  const trackSizeScale = getInterfaceScale(appPrefs);
   const {
     allTracks,
     playlists,
@@ -108,33 +166,34 @@ export function PlaylistsScreen({
   };
 
   return (
-    <View style={styles.container}>
-      <LinearGradient
+    <InterfaceScaleContext.Provider value={trackSizeScale}>
+    <InterfaceScaledView style={styles.container}>
+      <InterfaceScaledGradient
         colors={[`${accentColor}1C`, 'rgba(255,46,147,0.05)', 'transparent']}
         locations={[0, 0.55, 1]}
         style={styles.header}
       >
-        <View style={styles.headerTop}>
-          <View>
+        <InterfaceScaledView style={styles.headerTop}>
+          <InterfaceScaledView>
             <Text style={[styles.eyebrow, { color: accentColor }]}>COLECCIÓN</Text>
             <Text style={styles.heading}>Listas y Cola</Text>
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          </InterfaceScaledView>
+          <InterfaceScaledView style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             {section === 'playlists' && !activePlaylist ? (
-              <TouchableOpacity
+              <InterfaceScaledTouchableOpacity
                 style={[styles.newBtn, { backgroundColor: accentColor }]}
                 onPress={() => setShowCreateModal(true)}
               >
-                <Ionicons name="add" size={18} color="#05050A" />
+                <InterfaceScaledIcon name="add" size={18} color="#05050A" />
                 <Text style={styles.newBtnText}>Nueva</Text>
-              </TouchableOpacity>
+              </InterfaceScaledTouchableOpacity>
             ) : null}
-            <AccountAvatarButton />
-          </View>
-        </View>
+            <AccountAvatarButton sizeScale={trackSizeScale} />
+          </InterfaceScaledView>
+        </InterfaceScaledView>
 
-        <View style={styles.segmentRow}>
-          <TouchableOpacity
+        <InterfaceScaledView style={styles.segmentRow}>
+          <InterfaceScaledTouchableOpacity
             style={[
               styles.segmentBtn,
               section === 'playlists' && [
@@ -152,9 +211,9 @@ export function PlaylistsScreen({
             >
               Playlists ({playlists.length})
             </Text>
-          </TouchableOpacity>
+          </InterfaceScaledTouchableOpacity>
 
-          <TouchableOpacity
+          <InterfaceScaledTouchableOpacity
             style={[
               styles.segmentBtn,
               section === 'queue' && [
@@ -175,44 +234,44 @@ export function PlaylistsScreen({
             >
               Cola actual ({queue.length})
             </Text>
-          </TouchableOpacity>
-        </View>
-      </LinearGradient>
+          </InterfaceScaledTouchableOpacity>
+        </InterfaceScaledView>
+      </InterfaceScaledGradient>
 
       {section === 'queue' ? (
-        <View style={styles.body}>
+        <InterfaceScaledView style={styles.body}>
           {queue.length > 0 ? (
-            <View style={styles.queueActions}>
+            <InterfaceScaledView style={styles.queueActions}>
               <Text style={styles.queueSubtitle}>
                 {queue.length} canciones en cola
               </Text>
-              <TouchableOpacity onPress={clearQueue}>
+              <InterfaceScaledTouchableOpacity onPress={clearQueue}>
                 <Text style={styles.clearText}>Limpiar cola</Text>
-              </TouchableOpacity>
-            </View>
+              </InterfaceScaledTouchableOpacity>
+            </InterfaceScaledView>
           ) : null}
 
           <FlatList
             data={queue}
             keyExtractor={(item, idx) => `${item.id}-${idx}`}
-            contentContainerStyle={styles.listContent}
+            contentContainerStyle={scaleLayoutStyle(styles.listContent, trackSizeScale)}
             renderItem={({ item, index }) => {
               const isCurrent = index === queueIndex;
               return (
-                <View style={styles.queueRow}>
-                  <TouchableOpacity
+                <InterfaceScaledView style={styles.queueRow}>
+                  <InterfaceScaledTouchableOpacity
                     style={[styles.queueCard, isCurrent && styles.queueCardActive]}
                     onPress={() => playTrack(item, queue)}
                   >
                     {item.artworkUri ? (
                       <>
-                        <Image
+                        <InterfaceScaledImage
                           source={{ uri: item.artworkUri }}
                           style={styles.queueBgPhoto}
                           resizeMode="cover"
                           blurRadius={2}
                         />
-                        <LinearGradient
+                        <InterfaceScaledGradient
                           colors={['rgba(5, 5, 10, 0.7)', 'rgba(8, 10, 18, 0.54)', 'rgba(5, 5, 10, 0.4)']}
                           start={{ x: 0, y: 0 }}
                           end={{ x: 1, y: 0 }}
@@ -228,7 +287,7 @@ export function PlaylistsScreen({
                       isPlaying={isCurrent && isPlaying}
                       accentColor={accentColor}
                     />
-                    <View style={styles.queueMeta}>
+                    <InterfaceScaledView style={styles.queueMeta}>
                       <Text
                         style={[
                           styles.queueTitle,
@@ -241,67 +300,67 @@ export function PlaylistsScreen({
                       <Text style={styles.queueArtist} numberOfLines={1}>
                         {item.artist}
                       </Text>
-                    </View>
-                    <TouchableOpacity
+                    </InterfaceScaledView>
+                    <InterfaceScaledTouchableOpacity
                       onPress={() => removeFromQueue(index)}
                       style={styles.removeQueueBtn}
                     >
-                      <Ionicons name="close" size={18} color={COLORS.textMuted} />
-                    </TouchableOpacity>
-                  </TouchableOpacity>
-                </View>
+                      <InterfaceScaledIcon name="close" size={18} color={COLORS.textMuted} />
+                    </InterfaceScaledTouchableOpacity>
+                  </InterfaceScaledTouchableOpacity>
+                </InterfaceScaledView>
               );
             }}
             ListEmptyComponent={
-              <View style={styles.emptyBox}>
-                <Ionicons name="list-outline" size={44} color={COLORS.textMuted} />
+              <InterfaceScaledView style={styles.emptyBox}>
+                <InterfaceScaledIcon name="list-outline" size={44} color={COLORS.textMuted} />
                 <Text style={styles.emptyTitle}>Tu cola está vacía</Text>
                 <Text style={styles.emptySub}>
                   Reproduce cualquier canción desde Tu Música para llenar la cola automáticamente.
                 </Text>
-              </View>
+              </InterfaceScaledView>
             }
           />
-        </View>
+        </InterfaceScaledView>
       ) : activePlaylist ? (
-        <View style={styles.body}>
-          <View style={styles.playlistDetailHeader}>
-            <TouchableOpacity
+        <InterfaceScaledView style={styles.body}>
+          <InterfaceScaledView style={styles.playlistDetailHeader}>
+            <InterfaceScaledTouchableOpacity
               style={styles.backRow}
               onPress={() => setOpenedPlaylist(null)}
             >
-              <Ionicons name="arrow-back" size={20} color={COLORS.cyan} />
+              <InterfaceScaledIcon name="arrow-back" size={20} color={COLORS.cyan} />
               <Text style={styles.backText}>Volver a playlists</Text>
-            </TouchableOpacity>
+            </InterfaceScaledTouchableOpacity>
 
-            <View style={styles.detailHero}>
-              <View style={styles.detailMeta}>
+            <InterfaceScaledView style={styles.detailHero}>
+              <InterfaceScaledView style={styles.detailMeta}>
                 <Text style={styles.detailTitle}>{activePlaylist.name}</Text>
                 <Text style={styles.detailCount}>
                   {activePlaylistTracks.length} canciones
                 </Text>
-              </View>
+              </InterfaceScaledView>
               {activePlaylistTracks.length > 0 ? (
-                <TouchableOpacity
+                <InterfaceScaledTouchableOpacity
                   style={styles.playAllBtn}
                   onPress={() =>
                     playTrack(activePlaylistTracks[0], activePlaylistTracks)
                   }
                 >
-                  <Ionicons name="play" size={18} color="#07070D" />
+                  <InterfaceScaledIcon name="play" size={18} color="#07070D" />
                   <Text style={styles.playAllText}>Reproducir</Text>
-                </TouchableOpacity>
+                </InterfaceScaledTouchableOpacity>
               ) : null}
-            </View>
-          </View>
+            </InterfaceScaledView>
+          </InterfaceScaledView>
 
           <FlatList
             data={activePlaylistTracks}
             keyExtractor={(item) => item.id}
-            contentContainerStyle={styles.listContent}
+            contentContainerStyle={scaleLayoutStyle(styles.listContent, trackSizeScale)}
             renderItem={({ item }) => (
-              <View style={styles.playlistTrackWrap}>
-                <View style={{ flex: 1 }}>
+              <InterfaceScaledView style={styles.playlistTrackWrap}>
+                <InterfaceScaledView style={{ flex: 1 }}>
                   <TrackRow
                     track={item}
                     isActive={currentTrack?.id === item.id}
@@ -313,89 +372,89 @@ export function PlaylistsScreen({
                     onToggleFavorite={() => toggleFavorite(item.id)}
                     onMorePress={() => setSelectedTrack(item)}
                   />
-                </View>
-                <TouchableOpacity
+                </InterfaceScaledView>
+                <InterfaceScaledTouchableOpacity
                   style={styles.removeFromPlBtn}
                   onPress={() => removeTrackFromPlaylist(activePlaylist.id, item.id)}
                 >
-                  <Ionicons name="remove-circle-outline" size={20} color={COLORS.red} />
-                </TouchableOpacity>
-              </View>
+                  <InterfaceScaledIcon name="remove-circle-outline" size={20} color={COLORS.red} />
+                </InterfaceScaledTouchableOpacity>
+              </InterfaceScaledView>
             )}
             ListEmptyComponent={
-              <View style={styles.emptyBox}>
+              <InterfaceScaledView style={styles.emptyBox}>
                 <Text style={styles.emptyTitle}>Playlist vacía</Text>
                 <Text style={styles.emptySub}>
                   Toca los 3 puntos (⋮) en cualquier canción de Tu Música para agregarla aquí.
                 </Text>
-              </View>
+              </InterfaceScaledView>
             }
           />
-        </View>
+        </InterfaceScaledView>
       ) : (
         <FlatList
           data={playlists}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={scaleLayoutStyle(styles.listContent, trackSizeScale)}
           ListHeaderComponent={
             favoriteTracks.length > 0 ? (
-              <TouchableOpacity
+              <InterfaceScaledTouchableOpacity
                 style={styles.favBanner}
                 onPress={() => playTrack(favoriteTracks[0], favoriteTracks)}
               >
-                <LinearGradient
+                <InterfaceScaledGradient
                   colors={[COLORS.magenta, COLORS.violet]}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={styles.favIcon}
                 >
-                  <Ionicons name="heart" size={24} color="#FFFFFF" />
-                </LinearGradient>
-                <View style={styles.favMeta}>
+                  <InterfaceScaledIcon name="heart" size={24} color="#FFFFFF" />
+                </InterfaceScaledGradient>
+                <InterfaceScaledView style={styles.favMeta}>
                   <Text style={styles.favTitle}>Tus Favoritas</Text>
                   <Text style={styles.favSub}>
                     {favoriteTracks.length} canciones • Tocar para reproducir
                   </Text>
-                </View>
-                <Ionicons name="play-circle" size={32} color={COLORS.magenta} />
-              </TouchableOpacity>
+                </InterfaceScaledView>
+                <InterfaceScaledIcon name="play-circle" size={32} color={COLORS.magenta} />
+              </InterfaceScaledTouchableOpacity>
             ) : undefined
           }
           renderItem={({ item }) => (
-            <TouchableOpacity
+            <InterfaceScaledTouchableOpacity
               style={styles.plCard}
               onPress={() => setOpenedPlaylist(item)}
             >
-              <LinearGradient
+              <InterfaceScaledGradient
                 colors={['#00F0FF', '#7B2CBF']}
                 style={styles.plThumb}
               >
-                <Ionicons name="musical-notes" size={22} color="#FFFFFF" />
-              </LinearGradient>
-              <View style={styles.plMeta}>
+                <InterfaceScaledIcon name="musical-notes" size={22} color="#FFFFFF" />
+              </InterfaceScaledGradient>
+              <InterfaceScaledView style={styles.plMeta}>
                 <Text style={styles.plName} numberOfLines={1}>
                   {item.name}
                 </Text>
                 <Text style={styles.plCount}>
                   {item.trackIds.length} canciones
                 </Text>
-              </View>
-              <TouchableOpacity
+              </InterfaceScaledView>
+              <InterfaceScaledTouchableOpacity
                 onPress={() => confirmDeletePlaylist(item)}
                 style={styles.plDelete}
               >
-                <Ionicons name="trash-outline" size={19} color={COLORS.textMuted} />
-              </TouchableOpacity>
-            </TouchableOpacity>
+                <InterfaceScaledIcon name="trash-outline" size={19} color={COLORS.textMuted} />
+              </InterfaceScaledTouchableOpacity>
+            </InterfaceScaledTouchableOpacity>
           )}
           ListEmptyComponent={
-            <View style={styles.emptyBox}>
-              <Ionicons name="albums-outline" size={44} color={COLORS.violet} />
+            <InterfaceScaledView style={styles.emptyBox}>
+              <InterfaceScaledIcon name="albums-outline" size={44} color={COLORS.violet} />
               <Text style={styles.emptyTitle}>Sin playlists todavía</Text>
               <Text style={styles.emptySub}>
                 Crea listas personalizadas para entrenar, estudiar o viajar.
               </Text>
-            </View>
+            </InterfaceScaledView>
           }
         />
       )}
@@ -411,10 +470,10 @@ export function PlaylistsScreen({
         animationType="fade"
         onRequestClose={() => setShowCreateModal(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+        <InterfaceScaledView style={styles.modalBackdrop}>
+          <InterfaceScaledView style={styles.modalCard}>
             <Text style={styles.modalTitle}>Nueva Playlist</Text>
-            <TextInput
+            <InterfaceScaledTextInput
               style={styles.modalInput}
               placeholder="Ej. Gym, Chill Nocturno, Favoritas..."
               placeholderTextColor={COLORS.textMuted}
@@ -422,24 +481,25 @@ export function PlaylistsScreen({
               onChangeText={setNewName}
               autoFocus
             />
-            <View style={styles.modalActions}>
-              <TouchableOpacity
+            <InterfaceScaledView style={styles.modalActions}>
+              <InterfaceScaledTouchableOpacity
                 style={styles.modalCancel}
                 onPress={() => setShowCreateModal(false)}
               >
                 <Text style={styles.modalCancelText}>Cancelar</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
+              </InterfaceScaledTouchableOpacity>
+              <InterfaceScaledTouchableOpacity
                 style={styles.modalConfirm}
                 onPress={handleCreatePlaylist}
               >
                 <Text style={styles.modalConfirmText}>Crear</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
+              </InterfaceScaledTouchableOpacity>
+            </InterfaceScaledView>
+          </InterfaceScaledView>
+        </InterfaceScaledView>
       </Modal>
-    </View>
+    </InterfaceScaledView>
+    </InterfaceScaleContext.Provider>
   );
 }
 

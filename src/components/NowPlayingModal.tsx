@@ -247,18 +247,8 @@ export function NowPlayingModal({
             </TouchableOpacity>
           </View>
 
-          {/* Feature Toolbar: EQ, Lyrics, Timer, Queue */}
+          {/* Feature toolbar */}
           <View style={styles.toolbar}>
-            <TouchableOpacity
-              style={styles.toolItem}
-              onPress={() => setShowEq(true)}
-            >
-              <View style={styles.toolIconWrap}>
-                <Ionicons name="options-outline" size={19} color={accentColor} />
-              </View>
-              <Text style={styles.toolLabel}>EQ</Text>
-            </TouchableOpacity>
-
             <TouchableOpacity
               style={styles.toolItem}
               onPress={() => setShowLyrics(true)}
@@ -310,6 +300,18 @@ export function NowPlayingModal({
                 <Ionicons name="list-outline" size={19} color={COLORS.text} />
               </View>
               <Text style={styles.toolLabel}>Cola</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.toolItem}
+              onPress={() => setShowEq(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Abrir ecualizador"
+            >
+              <View style={styles.toolIconWrap}>
+                <Ionicons name="options-outline" size={19} color={accentColor} />
+              </View>
+              <Text style={styles.toolLabel}>EQ</Text>
             </TouchableOpacity>
           </View>
         </SafeAreaView>
