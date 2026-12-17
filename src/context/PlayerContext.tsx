@@ -26,6 +26,11 @@ import {
 } from 'expo-audio';
 import { DeviceEventEmitter, Platform } from 'react-native';
 import { EQUALIZER_PRESETS } from '../constants/equalizer';
+import {
+  createListeningSessionId,
+  upsertListeningSession,
+  type ListeningSessionRecord,
+} from '../services/listeningStats';
 import type {
   EqualizerPresetId,
   EqualizerState,
@@ -242,15 +247,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const currentTimeRef = useRef(0);
   const sleepTimerModeRef = useRef<SleepTimerMode>(sleepTimerMode);
   const suppressSleepEndOnManualSkipRef = useRef(false);
+  const localListeningSessionRef = useRef<ListeningSessionRecord | null>(null);
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
-
-  queueRef.current = queue;
-  currentTimeRef.current = status.currentTime;
-  sleepTimerModeRef.current = sleepTimerMode;
 
   useEffect(() => {
     queueIndexRef.current = queueIndex;
   }, [queueIndex]);
+
+  useEffect(() => {
+    queueRef.current = queue;
+    currentTimeRef.current = status.currentTime;
+    sleepTimerModeRef.current = sleepTimerMode;
+  }, [queue, sleepTimerMode, status.currentTime]);
 
   const resolveTrackUri = useCallback(async (track: Track) => {
     const cachedUri = resolvedTrackUrisRef.current.get(track.id);
@@ -389,6 +397,49 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       // Safe fallback on web or unsupported environments
     });
   }, []);
+
+  // Count only time while the local player reports active playback. Persist a
+  // checkpoint every second so a killed process does not lose the whole listen.
+  useEffect(() => {
+    const track = currentTrack;
+    if (!track || !status.playing) {
+      const pending = localListeningSessionRef.current;
+      localListeningSessionRef.current = null;
+      if (pending) void upsertListeningSession(pending);
+      return;
+    }
+
+    const now = Date.now();
+    const record: ListeningSessionRecord = {
+      id: createListeningSessionId('local'),
+      source: 'local',
+      trackId: track.id,
+      title: track.title,
+      artist: track.artist,
+      imageUri: track.artworkUri,
+      listenedMs: 0,
+      startedAt: now,
+      updatedAt: now,
+    };
+    localListeningSessionRef.current = record;
+    let lastCountedAt = now;
+    const timer = setInterval(() => {
+      if (localListeningSessionRef.current?.id !== record.id) return;
+      const tick = Date.now();
+      record.listenedMs += Math.min(1500, Math.max(0, tick - lastCountedAt));
+      record.updatedAt = tick;
+      lastCountedAt = tick;
+      void upsertListeningSession(record);
+    }, 1000);
+
+    return () => {
+      clearInterval(timer);
+      if (localListeningSessionRef.current?.id === record.id) {
+        localListeningSessionRef.current = null;
+        void upsertListeningSession(record);
+      }
+    };
+  }, [currentTrack?.artworkUri, currentTrack?.artist, currentTrack?.id, currentTrack?.title, status.playing]);
 
   const syncLockScreenMetadata = useCallback(
     (track: Track, allowActivate: boolean) => {
@@ -643,6 +694,22 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     if (!isStorageLoadedRef.current) return;
     AsyncStorage.setItem(STORAGE_KEYS.EQUALIZER, JSON.stringify(eqState)).catch(() => {});
   }, [eqState, storageReady]);
+
+  // The slider and preset state must drive the same native audio session used
+  // by the local playlist. Expo Audio does not expose an EQ API, so the Android
+  // build adds this method to its existing AudioPlaylist instance.
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const nativePlaylist = player as typeof player & {
+      setEqualizer?: (enabled: boolean, bandsDb: number[]) => boolean;
+    };
+    if (typeof nativePlaylist.setEqualizer !== 'function') return;
+    try {
+      nativePlaylist.setEqualizer(eqState.enabled, [...eqState.bands]);
+    } catch {
+      // Keep playback running if an Android device does not expose AudioEffect.
+    }
+  }, [currentTrack?.id, eqState.bands, eqState.enabled, player, status.isLoaded]);
 
   useEffect(() => {
     if (!isStorageLoadedRef.current) return;

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -25,8 +25,15 @@ import { getInterfaceScale } from '../utils/interfaceScale';
 
 type LibraryFilter = 'all' | 'favorites' | 'recent';
 type SortOrder = 'modified' | 'alpha';
+type SortDirection = 'ascending' | 'descending';
+type SortMenu = 'field' | 'direction' | null;
 
 const trackKeyExtractor = (track: Track) => track.id;
+const EMPTY_RECENT_IDS: string[] = [];
+const LIBRARY_VIEWABILITY_CONFIG = {
+  itemVisiblePercentThreshold: 30,
+  minimumViewTime: 180,
+};
 const TITLE_COLLATOR =
   typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
     ? new Intl.Collator('es', { sensitivity: 'base' })
@@ -62,29 +69,35 @@ export function LibraryScreen() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [sortBy, setSortBy] = useState<SortOrder>('modified');
-  const [showSortMenu, setShowSortMenu] = useState(false);
+  const [sortDirection, setSortDirection] = useState<SortDirection>('ascending');
+  const [sortMenu, setSortMenu] = useState<SortMenu>(null);
   const [selectedTrack, setSelectedTrack] = useState<Track | null>(null);
   const prefetchMetadataRef = useRef(prefetchTrackMetadata);
-  prefetchMetadataRef.current = prefetchTrackMetadata;
+  useEffect(() => {
+    prefetchMetadataRef.current = prefetchTrackMetadata;
+  }, [prefetchTrackMetadata]);
 
   const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const favoriteOrder = useMemo(
+    () => new Map(favoriteIds.map((id, index) => [id, index])),
+    [favoriteIds]
+  );
+  const recentIdsForFilter = filter === 'recent' ? recentIds : EMPTY_RECENT_IDS;
   const librarySizeScale = getInterfaceScale(appPrefs);
   const brandPillScale = librarySizeScale * 1.1;
 
   // These callbacks stay stable while playback position updates every few
   // hundred milliseconds, so the large music list does not redraw needlessly.
-  const viewabilityConfig = useRef({
-    itemVisiblePercentThreshold: 30,
-    minimumViewTime: 180,
-  }).current;
-  const onViewableItemsChanged = useRef(
+  const viewabilityConfig = LIBRARY_VIEWABILITY_CONFIG;
+  const onViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: { item?: unknown }[] }) => {
       const visibleTracks = viewableItems
         .map((token) => token.item as Track | undefined)
         .filter((track): track is Track => Boolean(track?.id));
       prefetchMetadataRef.current(visibleTracks);
-    }
-  ).current;
+    },
+    []
+  );
 
   const filteredTracks = useMemo(() => {
     let base: Track[] = allTracks;
@@ -92,7 +105,7 @@ export function LibraryScreen() {
       base = allTracks.filter((t) => favoriteIdSet.has(t.id));
     } else if (filter === 'recent') {
       const map = new Map(allTracks.map((t) => [t.id, t]));
-      base = recentIds
+      base = recentIdsForFilter
         .map((id) => map.get(id))
         .filter((t): t is Track => Boolean(t));
     }
@@ -113,22 +126,29 @@ export function LibraryScreen() {
     }
 
     return [...matched].sort((a, b) => {
+      let comparison = 0;
       if (sortBy === 'alpha') {
-        return compareTrackTitles(a, b);
+        comparison = compareTrackTitles(a, b);
+      } else if (filter === 'favorites') {
+        // favoriteIds stores the most recently favorited track at index 0.
+        comparison = (favoriteOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+          (favoriteOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER);
+      } else {
+        comparison = b.addedAt - a.addedAt;
       }
-      if (b.addedAt !== a.addedAt) {
-        return b.addedAt - a.addedAt;
-      }
-      return compareTrackTitles(a, b);
+      if (comparison === 0) comparison = compareTrackTitles(a, b);
+      return sortDirection === 'ascending' ? comparison : -comparison;
     });
-  }, [allTracks, favoriteIdSet, filter, recentIds, search, sortBy]);
+  }, [allTracks, favoriteIdSet, favoriteOrder, filter, recentIdsForFilter, search, sortBy, sortDirection]);
 
   const filteredTracksRef = useRef(filteredTracks);
-  filteredTracksRef.current = filteredTracks;
   const playTrackRef = useRef(playTrack);
-  playTrackRef.current = playTrack;
   const toggleFavoriteRef = useRef(toggleFavorite);
-  toggleFavoriteRef.current = toggleFavorite;
+  useEffect(() => {
+    filteredTracksRef.current = filteredTracks;
+    playTrackRef.current = playTrack;
+    toggleFavoriteRef.current = toggleFavorite;
+  }, [filteredTracks, playTrack, toggleFavorite]);
 
   const handlePressTrack = useCallback((track: Track) => {
     void playTrackRef.current(track, filteredTracksRef.current);
@@ -267,7 +287,7 @@ export function LibraryScreen() {
                 accessible={false}
               />
               <View style={[styles.brandDot, { backgroundColor: accentColor, width: 6 * brandPillScale, height: 6 * brandPillScale, borderRadius: 3 * brandPillScale }]} />
-              <Text style={[styles.brand, { color: accentColor, fontSize: 11.22 }]} numberOfLines={1}>
+              <Text style={[styles.brand, { color: accentColor, fontSize: 10.2 * brandPillScale }]} numberOfLines={1}>
                 {appPrefs.showGreeting
                   ? `JHYANX.MP3 • HOLA, ${displayName.toUpperCase()}`
                   : 'JHYANX.MP3'}
@@ -306,31 +326,45 @@ export function LibraryScreen() {
         {/* Quick Actions Row */}
         <View style={[styles.quickRow, { gap: 6 * librarySizeScale, marginTop: 7 * librarySizeScale }]}>
           <TouchableOpacity
-            style={[
-              styles.sortTrigger,
-              {
-                borderColor: showSortMenu ? accentColor : `${accentColor}44`,
-                gap: 4 * librarySizeScale,
-                borderRadius: 12 * librarySizeScale,
-                paddingHorizontal: 7 * librarySizeScale,
-                paddingVertical: 6 * librarySizeScale,
-              },
-            ]}
-            onPress={() => setShowSortMenu((prev) => !prev)}
+            style={[styles.sortTrigger, {
+              flex: 1.05,
+              borderColor: sortMenu === 'field' ? accentColor : `${accentColor}44`,
+              gap: 3 * librarySizeScale,
+              borderRadius: 12 * librarySizeScale,
+              paddingHorizontal: 6 * librarySizeScale,
+              paddingVertical: 6 * librarySizeScale,
+            }]}
+            onPress={() => setSortMenu((menu) => menu === 'field' ? null : 'field')}
             activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={`Ordenar por ${sortBy === 'modified' ? 'fecha de modificación' : 'orden alfabético'}`}
           >
-            <Ionicons name="swap-vertical" size={14 * librarySizeScale} color={accentColor} />
+            <Ionicons name="swap-vertical" size={13 * librarySizeScale} color={accentColor} />
             <Text style={styles.sortTriggerText} numberOfLines={1}>
-              Ordenar por:{' '}
-              <Text style={{ color: accentColor, fontWeight: '800' }}>
-                {sortBy === 'modified' ? 'Fecha' : 'A–Z'}
-              </Text>
+              Por: <Text style={{ color: accentColor, fontWeight: '800' }}>{sortBy === 'modified' ? 'Fecha' : 'A–Z'}</Text>
             </Text>
-            <Ionicons
-              name={showSortMenu ? 'chevron-up' : 'chevron-down'}
-              size={14 * librarySizeScale}
-              color={COLORS.textSecondary}
-            />
+            <Ionicons name={sortMenu === 'field' ? 'chevron-up' : 'chevron-down'} size={12 * librarySizeScale} color={COLORS.textSecondary} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.sortTrigger, {
+              flex: 0.85,
+              borderColor: sortMenu === 'direction' ? accentColor : `${accentColor}44`,
+              gap: 3 * librarySizeScale,
+              borderRadius: 12 * librarySizeScale,
+              paddingHorizontal: 6 * librarySizeScale,
+              paddingVertical: 6 * librarySizeScale,
+            }]}
+            onPress={() => setSortMenu((menu) => menu === 'direction' ? null : 'direction')}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={`Orden ${sortDirection === 'ascending' ? 'ascendente' : 'descendente'}`}
+          >
+            <Ionicons name={sortDirection === 'ascending' ? 'arrow-up' : 'arrow-down'} size={13 * librarySizeScale} color={accentColor} />
+            <Text style={styles.sortTriggerText} numberOfLines={1}>
+              Orden: <Text style={{ color: accentColor, fontWeight: '800' }}>{sortDirection === 'ascending' ? 'Asc.' : 'Desc.'}</Text>
+            </Text>
+            <Ionicons name={sortMenu === 'direction' ? 'chevron-up' : 'chevron-down'} size={12 * librarySizeScale} color={COLORS.textSecondary} />
           </TouchableOpacity>
 
           <View style={[styles.playbackActions, { gap: 5 * librarySizeScale }]}>
@@ -377,7 +411,7 @@ export function LibraryScreen() {
           </View>
         </View>
 
-        {showSortMenu ? (
+        {sortMenu ? (
           <View style={[styles.sortDropdown, {
             borderColor: `${accentColor}55`,
             marginTop: 7 * librarySizeScale,
@@ -385,63 +419,41 @@ export function LibraryScreen() {
             padding: 5 * librarySizeScale,
             gap: 4 * librarySizeScale,
           }]}>
-            <TouchableOpacity
-              style={[
-                styles.sortOption,
-                { gap: 9 * librarySizeScale, paddingHorizontal: 11 * librarySizeScale, paddingVertical: 9 * librarySizeScale, borderRadius: 10 * librarySizeScale },
-                sortBy === 'modified' && { backgroundColor: `${accentColor}1A` },
-              ]}
-              onPress={() => {
-                setSortBy('modified');
-                setShowSortMenu(false);
-              }}
-            >
-              <Ionicons
-                name="time-outline"
-                size={16 * librarySizeScale}
-                color={sortBy === 'modified' ? accentColor : COLORS.textSecondary}
-              />
-              <Text
-                style={[
-                  styles.sortOptionText,
-                  sortBy === 'modified' && { color: accentColor, fontWeight: '700' },
-                ]}
-              >
-                Por fecha de modificación
-              </Text>
-              {sortBy === 'modified' ? (
-                <Ionicons name="checkmark" size={16 * librarySizeScale} color={accentColor} />
-              ) : null}
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.sortOption,
-                { gap: 9 * librarySizeScale, paddingHorizontal: 11 * librarySizeScale, paddingVertical: 9 * librarySizeScale, borderRadius: 10 * librarySizeScale },
-                sortBy === 'alpha' && { backgroundColor: `${accentColor}1A` },
-              ]}
-              onPress={() => {
-                setSortBy('alpha');
-                setShowSortMenu(false);
-              }}
-            >
-              <Ionicons
-                name="text-outline"
-                size={16 * librarySizeScale}
-                color={sortBy === 'alpha' ? accentColor : COLORS.textSecondary}
-              />
-              <Text
-                style={[
-                  styles.sortOptionText,
-                  sortBy === 'alpha' && { color: accentColor, fontWeight: '700' },
-                ]}
-              >
-                Por orden alfabético (A–Z)
-              </Text>
-              {sortBy === 'alpha' ? (
-                <Ionicons name="checkmark" size={16 * librarySizeScale} color={accentColor} />
-              ) : null}
-            </TouchableOpacity>
+            {(sortMenu === 'field'
+              ? ([
+                  ['modified', 'time-outline', 'Por fecha de modificación'],
+                  ['alpha', 'text-outline', 'Por orden alfabético (A–Z)'],
+                ] as const).map(([value, icon, label]) => {
+                  const selected = sortBy === value;
+                  return (
+                    <TouchableOpacity
+                      key={value}
+                      style={[styles.sortOption, { gap: 9 * librarySizeScale, paddingHorizontal: 11 * librarySizeScale, paddingVertical: 9 * librarySizeScale, borderRadius: 10 * librarySizeScale }, selected && { backgroundColor: `${accentColor}1A` }]}
+                      onPress={() => { setSortBy(value); setSortMenu(null); }}
+                    >
+                      <Ionicons name={icon} size={16 * librarySizeScale} color={selected ? accentColor : COLORS.textSecondary} />
+                      <Text style={[styles.sortOptionText, selected && { color: accentColor, fontWeight: '700' }]}>{label}</Text>
+                      {selected ? <Ionicons name="checkmark" size={16 * librarySizeScale} color={accentColor} /> : null}
+                    </TouchableOpacity>
+                  );
+                })
+              : ([
+                  ['ascending', 'arrow-up', 'Ascendente'],
+                  ['descending', 'arrow-down', 'Descendente'],
+                ] as const).map(([value, icon, label]) => {
+                  const selected = sortDirection === value;
+                  return (
+                    <TouchableOpacity
+                      key={value}
+                      style={[styles.sortOption, { gap: 9 * librarySizeScale, paddingHorizontal: 11 * librarySizeScale, paddingVertical: 9 * librarySizeScale, borderRadius: 10 * librarySizeScale }, selected && { backgroundColor: `${accentColor}1A` }]}
+                      onPress={() => { setSortDirection(value); setSortMenu(null); }}
+                    >
+                      <Ionicons name={icon} size={16 * librarySizeScale} color={selected ? accentColor : COLORS.textSecondary} />
+                      <Text style={[styles.sortOptionText, selected && { color: accentColor, fontWeight: '700' }]}>{label}</Text>
+                      {selected ? <Ionicons name="checkmark" size={16 * librarySizeScale} color={accentColor} /> : null}
+                    </TouchableOpacity>
+                  );
+                }))}
           </View>
         ) : null}
 

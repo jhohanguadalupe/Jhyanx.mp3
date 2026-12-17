@@ -6,12 +6,14 @@ const callbackPath = path.join(expoAudioRoot, 'service', 'AudioMediaSessionCallb
 const controlsServicePath = path.join(expoAudioRoot, 'service', 'AudioControlsService.kt');
 const metadataPlayerPath = path.join(expoAudioRoot, 'service', 'MetadataInjectingPlayer.kt');
 const playlistPath = path.join(expoAudioRoot, 'AudioPlaylist.kt');
+const audioModulePath = path.join(expoAudioRoot, 'AudioModule.kt');
 
 if (
   !fs.existsSync(callbackPath) ||
   !fs.existsSync(controlsServicePath) ||
   !fs.existsSync(metadataPlayerPath) ||
-  !fs.existsSync(playlistPath)
+  !fs.existsSync(playlistPath) ||
+  !fs.existsSync(audioModulePath)
 ) {
   // Web-only installs do not need the Android patch.
   process.exit(0);
@@ -658,4 +660,151 @@ if (!playlistSource.includes('override fun play()')) {
     throw new Error('expo-audio playlist navigation changed; review and update the guarded navigation patch.');
   }
   fs.writeFileSync(playlistPath, playlistSource);
+}
+
+// 5. AudioPlaylist.kt + AudioModule.kt: apply the app's five-band equalizer
+// to the playlist's own Android audio session, leaving queue/player behavior
+// and lock-screen controls unchanged.
+playlistSource = fs.readFileSync(playlistPath, 'utf8');
+if (!playlistSource.includes('private fun applyNativeEqualizer(): Boolean')) {
+  const contextImport = 'import android.content.Context';
+  if (!playlistSource.includes(contextImport)) {
+    throw new Error('expo-audio AudioPlaylist imports changed; review the native equalizer patch.');
+  }
+  playlistSource = playlistSource.replace(
+    contextImport,
+    `${contextImport}\nimport android.media.audiofx.Equalizer\nimport kotlin.math.ln\nimport kotlin.math.roundToInt`
+  );
+
+  const stateAnchor = '  private var previousMediaItemIndex = 0';
+  const equalizerState = `${stateAnchor}
+  private var nativeEqualizer: Equalizer? = null
+  private var nativeEqualizerSessionId = 0
+  private var nativeEqualizerEnabled = false
+  private var nativeEqualizerBandsDb = DoubleArray(5)
+
+  private val equalizerFrequenciesHz = doubleArrayOf(60.0, 230.0, 910.0, 3600.0, 14000.0)
+
+  fun setEqualizer(enabled: Boolean, bandsDb: List<Double>): Boolean {
+    nativeEqualizerEnabled = enabled
+    nativeEqualizerBandsDb = DoubleArray(5) { index ->
+      bandsDb.getOrNull(index)?.coerceIn(-12.0, 12.0) ?: 0.0
+    }
+    if (!enabled) {
+      releaseNativeEqualizer()
+      return true
+    }
+    return applyNativeEqualizer()
+  }
+
+  private fun applyNativeEqualizer(): Boolean {
+    if (!nativeEqualizerEnabled) return true
+    val sessionId = ref.audioSessionId
+    if (sessionId <= 0) return false
+
+    return try {
+      if (nativeEqualizerSessionId != sessionId) releaseNativeEqualizer()
+      val effect = nativeEqualizer ?: Equalizer(0, sessionId).also {
+        nativeEqualizer = it
+        nativeEqualizerSessionId = sessionId
+      }
+      val range = effect.bandLevelRange
+      val minimumLevel = range[0].toInt()
+      val maximumLevel = range[1].toInt()
+      for (band in 0 until effect.numberOfBands.toInt()) {
+        val centerFrequencyHz = effect.getCenterFreq(band.toShort()).toDouble() / 1000.0
+        val gainDb = interpolatedEqualizerGain(centerFrequencyHz)
+        val millibels = (gainDb * 100.0).roundToInt().coerceIn(minimumLevel, maximumLevel)
+        effect.setBandLevel(band.toShort(), millibels.toShort())
+      }
+      effect.enabled = true
+      effect.enabled
+    } catch (_: Exception) {
+      releaseNativeEqualizer()
+      false
+    }
+  }
+
+  private fun interpolatedEqualizerGain(frequencyHz: Double): Double {
+    if (frequencyHz <= equalizerFrequenciesHz.first()) return nativeEqualizerBandsDb.first()
+    if (frequencyHz >= equalizerFrequenciesHz.last()) return nativeEqualizerBandsDb.last()
+    for (index in 0 until equalizerFrequenciesHz.lastIndex) {
+      val lowFrequency = equalizerFrequenciesHz[index]
+      val highFrequency = equalizerFrequenciesHz[index + 1]
+      if (frequencyHz <= highFrequency) {
+        val position = (ln(frequencyHz) - ln(lowFrequency)) / (ln(highFrequency) - ln(lowFrequency))
+        val lowGain = nativeEqualizerBandsDb[index]
+        val highGain = nativeEqualizerBandsDb[index + 1]
+        return lowGain + (highGain - lowGain) * position
+      }
+    }
+    return 0.0
+  }
+
+  private fun releaseNativeEqualizer() {
+    try {
+      nativeEqualizer?.enabled = false
+      nativeEqualizer?.release()
+    } catch (_: Exception) {
+      // An unavailable vendor AudioEffect must not interrupt music playback.
+    }
+    nativeEqualizer = null
+    nativeEqualizerSessionId = 0
+  }`;
+  playlistSource = playlistSource.replace(stateAnchor, equalizerState);
+
+  const loadingAnchor = '  override fun onLoadingChanged(isLoading: Boolean) {';
+  const playbackStateHandler = `  override fun onPlaybackStateUpdated(playbackState: Int, justFinished: Boolean) {
+    if (playbackState == Player.STATE_READY) applyNativeEqualizer()
+    super.onPlaybackStateUpdated(playbackState, justFinished)
+  }
+
+${loadingAnchor}`;
+  if (!playlistSource.includes(loadingAnchor)) {
+    throw new Error('expo-audio AudioPlaylist loading callback changed; review the native equalizer patch.');
+  }
+  playlistSource = playlistSource.replace(loadingAnchor, playbackStateHandler);
+
+  const changedTrackAnchor = '  override fun onMediaItemChanged(mediaItem: MediaItem?, reason: Int) {';
+  if (!playlistSource.includes(changedTrackAnchor)) {
+    throw new Error('expo-audio AudioPlaylist track callback changed; review the native equalizer patch.');
+  }
+  playlistSource = playlistSource.replace(
+    changedTrackAnchor,
+    `${changedTrackAnchor}\n    applyNativeEqualizer()`
+  );
+
+  const releaseAnchor = '  override fun releasePlayer() {\n    serviceConnection.release()';
+  if (!playlistSource.includes(releaseAnchor)) {
+    throw new Error('expo-audio AudioPlaylist release changed; review the native equalizer patch.');
+  }
+  playlistSource = playlistSource.replace(
+    releaseAnchor,
+    '  override fun releasePlayer() {\n    releaseNativeEqualizer()\n    serviceConnection.release()'
+  );
+  fs.writeFileSync(playlistPath, playlistSource);
+}
+
+let audioModuleSource = fs.readFileSync(audioModulePath, 'utf8');
+if (!audioModuleSource.includes('Function("setEqualizer") { playlist: AudioPlaylist')) {
+  const playlistClassStart = audioModuleSource.indexOf('    Class(AudioPlaylist::class) {');
+  const playlistPlayFunction = audioModuleSource.indexOf(
+    '      Function("play") { playlist: AudioPlaylist ->',
+    playlistClassStart
+  );
+  if (playlistClassStart < 0 || playlistPlayFunction < 0) {
+    throw new Error('expo-audio AudioPlaylist module definition changed; review the native equalizer patch.');
+  }
+  const equalizerFunction = `      Function("setEqualizer") { playlist: AudioPlaylist, enabled: Boolean, bandsDb: List<Double> ->
+        runOnMain {
+          playlist.setEqualizer(enabled, bandsDb)
+        }
+      }
+
+`;
+  audioModuleSource =
+    audioModuleSource.slice(0, playlistPlayFunction) +
+    equalizerFunction +
+    audioModuleSource.slice(playlistPlayFunction);
+  fs.writeFileSync(audioModulePath, audioModuleSource);
 }

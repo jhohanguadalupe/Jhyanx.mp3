@@ -6,7 +6,7 @@
       "jhyanxmp3",
       "com.pulsebeat.personalplayer"
     ],
-    "version": "1.0.0",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.pulsebeat.personalplayer",
-      "versionCode": 16,
+      "versionCode": 26,
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -62,7 +62,8 @@
         "expo-media-library",
         {
           "granularPermissions": [
-            "audio"
+            "audio",
+            "photo"
           ],
           "photosPermission": false,
           "savePhotosPermission": false

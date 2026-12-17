@@ -4,6 +4,8 @@ import {
 } from '@react-native-google-signin/google-signin';
 
 const YOUTUBE_READ_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+const YOUTUBE_WRITE_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
+const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 let configuredClientId = '';
 
 export function configureNativeGoogleSignIn(webClientId: string): void {
@@ -12,7 +14,8 @@ export function configureNativeGoogleSignIn(webClientId: string): void {
 
   GoogleSignin.configure({
     webClientId: cleanId,
-    scopes: [YOUTUBE_READ_SCOPE],
+    // Required for YouTube likes/dislikes and channel subscriptions in the app.
+    scopes: [YOUTUBE_READ_SCOPE, YOUTUBE_WRITE_SCOPE],
     offlineAccess: false,
   });
   configuredClientId = cleanId;
@@ -36,16 +39,34 @@ export async function refreshNativeGoogleAccessToken(
   if (expiredAccessToken) {
     await GoogleSignin.clearCachedAccessToken(expiredAccessToken).catch(() => {});
   }
+
+  // Restore the Google account first on cold start. In particular, do not rely
+  // on a short-lived cached access token being present after Android kills the
+  // app process; the native sign-in SDK keeps the account and can mint a fresh
+  // token without showing the consent screen again.
   try {
-    const tokens = await GoogleSignin.getTokens();
-    if (tokens.accessToken) return tokens.accessToken;
+    const restored = await GoogleSignin.signInSilently();
+    if (restored.type === 'success') {
+      const tokens = await GoogleSignin.getTokens();
+      if (tokens.accessToken) return tokens.accessToken;
+    }
   } catch {
-    // A silent account restore below may still obtain a fresh token.
+    // Fall through to the token cache in case it is still valid.
   }
 
   try {
-    const restored = await GoogleSignin.signInSilently();
-    if (restored.type !== 'success') return null;
+    const tokens = await GoogleSignin.getTokens();
+    return tokens.accessToken || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function requestGoogleDriveAppDataAccess(webClientId: string): Promise<string | null> {
+  configureNativeGoogleSignIn(webClientId);
+  try {
+    const response = await GoogleSignin.addScopes({ scopes: [DRIVE_APPDATA_SCOPE] });
+    if (response?.type !== 'success') return null;
     const tokens = await GoogleSignin.getTokens();
     return tokens.accessToken || null;
   } catch {

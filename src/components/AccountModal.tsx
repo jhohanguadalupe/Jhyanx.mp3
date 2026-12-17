@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  DeviceEventEmitter,
   Image,
   Linking,
   Modal,
@@ -20,6 +21,8 @@ import { ACCENT_THEMES, useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import { GoogleSignInButton } from './OAuthButtons';
+import { ListeningSummaryModal } from './ListeningSummaryModal';
+import type { ListeningSource } from '../services/listeningStats';
 import {
   clampInterfaceScale,
   getInterfaceScale,
@@ -82,6 +85,7 @@ export function AccountModal() {
   const [showDeveloperKeys, setShowDeveloperKeys] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const [showWebsiteToast, setShowWebsiteToast] = useState(false);
+  const [summarySource, setSummarySource] = useState<ListeningSource | null>(null);
   const [interfaceScaleDraft, setInterfaceScaleDraft] = useState(() => getInterfaceScale(appPrefs));
 
   useEffect(() => {
@@ -210,6 +214,7 @@ export function AccountModal() {
   };
 
   return (
+    <>
     <Modal
       visible={isAccountModalOpen}
       transparent
@@ -324,6 +329,38 @@ export function AccountModal() {
                 </>
               )}
             </View>
+
+            <TouchableOpacity
+              style={styles.channelManageRow}
+              onPress={() => { setSummarySource('local'); closeAccountModal(); }}
+              accessibilityRole="button"
+              accessibilityLabel="Abrir mi resumen de música local"
+            >
+              <View style={[styles.channelManageIcon, { backgroundColor: `${accentColor}22` }]}>
+                <Ionicons name="stats-chart-outline" size={17} color={accentColor} />
+              </View>
+              <View style={styles.channelManageCopy}>
+                <Text style={styles.channelManageTitle}>Mi resumen</Text>
+                <Text style={styles.channelManageSubtitle}>Estadísticas de la música del dispositivo</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.channelManageRow}
+              onPress={() => { setSummarySource('youtube'); closeAccountModal(); }}
+              accessibilityRole="button"
+              accessibilityLabel="Abrir mi resumen de YouTube"
+            >
+              <View style={[styles.channelManageIcon, { backgroundColor: `${accentColor}22` }]}>
+                <Ionicons name="logo-youtube" size={17} color={accentColor} />
+              </View>
+              <View style={styles.channelManageCopy}>
+                <Text style={styles.channelManageTitle}>Mi resumen YouTube</Text>
+                <Text style={styles.channelManageSubtitle}>Música de YouTube reproducida en la app</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+            </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.channelManageRow}
@@ -559,10 +596,59 @@ export function AccountModal() {
               </View>
             </View>
 
+            <View style={[styles.sectionCard, { borderColor: `${accentColor}55` }]}>
+              <View style={styles.sectionTitleRow}>
+                <Ionicons name="options-outline" size={18} color={accentColor} />
+                <Text style={styles.sectionTitle}>Opciones de YouTube</Text>
+              </View>
+
+              <View style={styles.switchRow}>
+                <Text style={styles.switchLabel}>Reproducir la siguiente canción automáticamente</Text>
+                <Switch
+                  value={appPrefs.youtubeAutoPlayNext}
+                  onValueChange={(value) => void updateAppPrefs({ youtubeAutoPlayNext: value })}
+                  trackColor={{ false: COLORS.border, true: `${accentColor}77` }}
+                  thumbColor={appPrefs.youtubeAutoPlayNext ? accentColor : COLORS.textMuted}
+                />
+              </View>
+
+              {Platform.OS === 'android' && !Platform.isTV ? (
+                <View style={styles.switchRow}>
+                  <Text style={styles.switchLabel}>Seguir reproduciendo en segundo plano</Text>
+                  <Switch
+                    value={appPrefs.youtubeBackgroundPlayback}
+                    onValueChange={(value) => void updateAppPrefs({ youtubeBackgroundPlayback: value })}
+                    trackColor={{ false: COLORS.border, true: `${accentColor}77` }}
+                    thumbColor={appPrefs.youtubeBackgroundPlayback ? accentColor : COLORS.textMuted}
+                    accessibilityLabel="Seguir reproduciendo YouTube en segundo plano"
+                  />
+                </View>
+              ) : null}
+
+              <TouchableOpacity
+                style={[styles.smallBtn, { marginTop: 5, borderColor: `${accentColor}55` }]}
+                onPress={() => {
+                  closeAccountModal();
+                  DeviceEventEmitter.emit('jhyanx-open-current-youtube');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Abrir el video actual en YouTube"
+              >
+                <Ionicons name="open-outline" size={16} color={accentColor} />
+                <Text style={[styles.smallBtnText, { color: accentColor }]}>Abrir video actual en YouTube</Text>
+              </TouchableOpacity>
+            </View>
+
           </ScrollView>
         </View>
       </View>
     </Modal>
+    <ListeningSummaryModal
+      visible={summarySource !== null}
+      source={summarySource || 'local'}
+      onClose={() => setSummarySource(null)}
+    />
+    </>
   );
 }
 

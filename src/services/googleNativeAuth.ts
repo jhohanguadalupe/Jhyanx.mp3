@@ -10,6 +10,10 @@ export async function refreshNativeGoogleAccessToken(
   return null;
 }
 
+export async function requestGoogleDriveAppDataAccess(_webClientId: string): Promise<string | null> {
+  return null;
+}
+
 export async function clearNativeGoogleAccessToken(_accessToken: string): Promise<void> {}
 
 export async function signOutNativeGoogle(): Promise<void> {}

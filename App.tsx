@@ -72,10 +72,23 @@ function MainShell() {
       <AppBackdrop />
 
       <View style={styles.screenArea}>
-        <View key="active-screen" style={styles.activeScreen}>
-          {activeTab === 'library' ? (
-            <LibraryScreen />
-          ) : activeTab === 'playlists' ? (
+        <View
+          key="active-screen"
+          style={styles.activeScreen}
+          pointerEvents={activeTab === 'youtube' ? 'none' : 'auto'}
+        >
+          {!isWeb ? (
+            <View
+              style={[
+                styles.librarySurface,
+                activeTab !== 'library' && styles.hiddenLibrarySurface,
+              ]}
+              pointerEvents={activeTab === 'library' ? 'auto' : 'none'}
+            >
+              <LibraryScreen />
+            </View>
+          ) : null}
+          {activeTab === 'playlists' ? (
             <PlaylistsScreen
               key={`${playlistsSectionKey}-${playlistsRenderKey}`}
               initialSection={playlistsSectionKey}
@@ -84,20 +97,25 @@ function MainShell() {
         </View>
         <View
           key="youtube-player-surface"
-          pointerEvents={activeTab === 'youtube' ? 'auto' : 'box-none'}
-          style={activeTab === 'youtube' ? styles.youtubeFullSurface : styles.youtubeDockSurface}
+          pointerEvents={activeTab === 'youtube' ? 'auto' : 'none'}
+          style={[
+            styles.youtubeFullSurface,
+            activeTab !== 'youtube' && styles.hiddenYoutubeSurface,
+          ]}
         >
-          <YouTubeMusicScreen compact={activeTab !== 'youtube'} />
+          <YouTubeMusicScreen compact={false} isVisible={activeTab === 'youtube'} />
         </View>
       </View>
 
-      {!isWeb ? <MiniPlayer onOpenFullPlayer={() => setShowFullPlayer(true)} /> : null}
+      {!isWeb && activeTab === 'library' ? (
+        <MiniPlayer onOpenFullPlayer={() => setShowFullPlayer(true)} />
+      ) : null}
 
       {/* The web has only YouTube, so omit its fixed tab bar to free space for lists. */}
       {!isWeb ? <View style={[styles.tabBar, {
         borderTopColor: `${accentColor}38`,
-        paddingTop: 8 * interfaceSizeScale,
-        paddingBottom: 9 * interfaceSizeScale,
+        paddingTop: 4 * interfaceSizeScale,
+        paddingBottom: 5 * interfaceSizeScale,
         paddingHorizontal: 8 * interfaceSizeScale,
       }]}>
         {!isWeb ? (
@@ -171,7 +189,7 @@ function TabButton({
 
   return (
     <TouchableOpacity
-      style={[styles.tabBtn, { gap: 4 * sizeScale }, Platform.isTV && focused && styles.tabBtnFocused]}
+      style={[styles.tabBtn, { gap: 2 * sizeScale }, Platform.isTV && focused && styles.tabBtnFocused]}
       onPress={onPress}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
@@ -183,17 +201,17 @@ function TabButton({
       <View
         style={[
           styles.tabIconPill,
-          { width: 44 * sizeScale, height: 44 * sizeScale, borderRadius: 15 * sizeScale },
+          { width: 36 * sizeScale, height: 36 * sizeScale, borderRadius: 13 * sizeScale },
           active && { backgroundColor: `${activeColor}22`, borderColor: `${activeColor}55` },
         ]}
       >
         <Ionicons
           name={active ? activeIcon : inactiveIcon}
-          size={24 * sizeScale}
+          size={20 * sizeScale}
           color={active ? activeColor : COLORS.textMuted}
         />
       </View>
-      <Text style={[styles.tabLabel, { fontSize: 12.5 * sizeScale }, active && { color: activeColor, fontWeight: '700' }]}>
+      <Text style={[styles.tabLabel, { fontSize: 11.5 * sizeScale }, active && { color: activeColor, fontWeight: '700' }]}>
         {label}
       </Text>
     </TouchableOpacity>
@@ -224,32 +242,33 @@ const styles = StyleSheet.create({
   activeScreen: {
     flex: 1,
   },
+  librarySurface: {
+    ...StyleSheet.absoluteFill,
+  },
+  hiddenLibrarySurface: {
+    opacity: 0,
+  },
   youtubeFullSurface: {
     ...StyleSheet.absoluteFill,
     zIndex: 2,
   },
-  youtubeDockSurface: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    width: 260,
-    height: 282,
-    zIndex: 2,
+  hiddenYoutubeSurface: {
+    opacity: 0,
   },
   tabBar: {
     flexDirection: 'row',
     backgroundColor: 'rgba(10, 11, 18, 0.92)',
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
-    paddingTop: 8,
-    paddingBottom: 9,
+    paddingTop: 4,
+    paddingBottom: 5,
     paddingHorizontal: 8,
   },
   tabBtn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
+    gap: 2,
     borderWidth: 2,
     borderColor: 'transparent',
     borderRadius: 18,

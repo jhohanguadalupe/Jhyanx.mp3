@@ -26,6 +26,7 @@ import {
 } from '../services/youtubeApi';
 import {
   configureNativeGoogleSignIn,
+  requestGoogleDriveAppDataAccess,
   refreshNativeGoogleAccessToken,
   signOutNativeGoogle,
 } from '../services/googleNativeAuth';
@@ -85,6 +86,8 @@ export interface AppPreferences {
   defaultPlaybackRate: number;
   interfaceSize: InterfaceSize;
   interfaceScale: number;
+  youtubeAutoPlayNext: boolean;
+  youtubeBackgroundPlayback: boolean;
 }
 
 const DEFAULT_APP_PREFS: AppPreferences = {
@@ -95,7 +98,11 @@ const DEFAULT_APP_PREFS: AppPreferences = {
   defaultPlaybackRate: 1.0,
   interfaceSize: 'medium',
   interfaceScale: INTERFACE_SIZE_PRESETS.medium,
+  youtubeAutoPlayNext: true,
+  youtubeBackgroundPlayback: false,
 };
+
+const LEGACY_YOUTUBE_BACKGROUND_PLAYBACK_KEY = 'pulsebeat.youtube.backgroundPlayback';
 
 function lerpHexColor(hexA: string, hexB: string, t: number): string {
   const a = parseInt(hexA.replace('#', ''), 16);
@@ -154,6 +161,7 @@ interface AuthContextValue {
     expiresIn?: number | null
   ) => Promise<void>;
   getValidGoogleAccessToken: () => Promise<string | null>;
+  requestYouTubeSummarySyncAccess: () => Promise<string | null>;
   refreshYouTubePreferences: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
   setYoutubeError: (msg: string | null) => void;
@@ -492,30 +500,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [getFreshGoogleAccessToken]
   );
 
+  const requestYouTubeSummarySyncAccess = useCallback(async () => {
+    if (Platform.OS !== 'android' || !googleProfile?.id) return null;
+    const token = await requestGoogleDriveAppDataAccess(googleWebClientId);
+    if (!token) return null;
+    const expiresAt = Date.now() + 3_500 * 1000;
+    setGoogleAccessToken(token);
+    await persistAuthConfig({
+      ...configRef.current,
+      googleAccessToken: token,
+      googleTokenExpiresAt: expiresAt,
+    });
+    return token;
+  }, [googleProfile?.id, googleWebClientId, persistAuthConfig]);
+
   // Load app preferences whenever active Google user changes
   useEffect(() => {
     const profileKey = googleProfile?.id || 'guest';
-    AsyncStorage.getItem(`${STORAGE_KEYS.APP_PREFS_PREFIX}${profileKey}`)
-      .then((raw) => {
-        if (raw) {
-          const savedPrefs = JSON.parse(raw) as Partial<AppPreferences>;
-          const legacyScale =
-            savedPrefs.interfaceSize === 'small'
-              ? INTERFACE_SIZE_PRESETS.small
-              : savedPrefs.interfaceSize === 'large'
-                ? INTERFACE_SIZE_PRESETS.large
-                : INTERFACE_SIZE_PRESETS.medium;
-          setAppPrefs({
-            ...DEFAULT_APP_PREFS,
-            ...savedPrefs,
-            interfaceScale:
-              typeof savedPrefs.interfaceScale === 'number' && Number.isFinite(savedPrefs.interfaceScale)
-                ? clampInterfaceScale(savedPrefs.interfaceScale)
-                : legacyScale,
-          });
-        } else {
-          setAppPrefs(DEFAULT_APP_PREFS);
-        }
+    Promise.all([
+      AsyncStorage.getItem(`${STORAGE_KEYS.APP_PREFS_PREFIX}${profileKey}`),
+      AsyncStorage.getItem(LEGACY_YOUTUBE_BACKGROUND_PLAYBACK_KEY),
+    ])
+      .then(([raw, legacyBackgroundPlayback]) => {
+        const savedPrefs = raw ? JSON.parse(raw) as Partial<AppPreferences> : {};
+        const legacyScale =
+          savedPrefs.interfaceSize === 'small'
+            ? INTERFACE_SIZE_PRESETS.small
+            : savedPrefs.interfaceSize === 'large'
+              ? INTERFACE_SIZE_PRESETS.large
+              : INTERFACE_SIZE_PRESETS.medium;
+        setAppPrefs({
+          ...DEFAULT_APP_PREFS,
+          ...savedPrefs,
+          youtubeBackgroundPlayback:
+            typeof savedPrefs.youtubeBackgroundPlayback === 'boolean'
+              ? savedPrefs.youtubeBackgroundPlayback
+              : legacyBackgroundPlayback === '1',
+          interfaceScale:
+            typeof savedPrefs.interfaceScale === 'number' && Number.isFinite(savedPrefs.interfaceScale)
+              ? clampInterfaceScale(savedPrefs.interfaceScale)
+              : legacyScale,
+        });
       })
       .catch(() => {});
   }, [googleProfile?.id]);
@@ -613,8 +638,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           subs,
           pls,
           youtubeExtraSeedsRef.current,
-          [],
-          { includeLikedTracks: Platform.OS === 'web', broadenSearch: Platform.OS === 'web' }
+          []
         )
           .then((mix) => {
             setYoutubeRecommended(mix);
@@ -885,8 +909,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           youtubeSubscriptions,
           youtubePlaylists,
           youtubeExtraSeedsRef.current,
-          combinedExcludes,
-          { includeLikedTracks: Platform.OS === 'web', broadenSearch: Platform.OS === 'web' }
+          combinedExcludes
         );
         if (mix.length > 0) {
           setYoutubeRecommended(mix);
@@ -1035,6 +1058,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       youtubeMixLoading,
       youtubeError,
       getValidGoogleAccessToken,
+      requestYouTubeSummarySyncAccess,
       setGoogleClientIds,
       saveOAuthClientIds,
       completeGoogleSignIn,
@@ -1066,6 +1090,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       completeGoogleSignIn,
       displayName,
       getValidGoogleAccessToken,
+      requestYouTubeSummarySyncAccess,
       googleAccessToken,
       googleAndroidClientId,
       googleProfile,

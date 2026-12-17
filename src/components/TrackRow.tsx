@@ -175,15 +175,11 @@ const styles = StyleSheet.create({
   },
   bgPhoto: {
     ...StyleSheet.absoluteFill,
-    opacity: 0.64,
+    opacity: 0.56,
   },
   bgScrim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: '100%',
-    height: '100%',
-    backgroundColor: 'rgba(5, 5, 10, 0.5)',
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(5, 5, 10, 0.58)',
   },
   meta: {
     flex: 1,

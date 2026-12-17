@@ -162,7 +162,7 @@ export function EqualizerModal({ visible, onClose }: EqualizerModalProps) {
             </View>
 
             <Text style={styles.infoNote}>
-              Nota: El volumen y la velocidad actúan en tiempo real sobre el audio. Los perfiles de bandas guardan tu configuración y, si compilas un APK personalizado con módulo nativo DSP Android (AudioEffect), pueden conectarse directamente al ecualizador del sistema.
+              Los cambios de bandas se aplican en tiempo real a la música local de este APK Android. La disponibilidad del efecto depende del ecualizador de audio del dispositivo.
             </Text>
           </ScrollView>
         </View>
