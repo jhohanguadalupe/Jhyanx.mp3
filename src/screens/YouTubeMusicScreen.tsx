@@ -2879,8 +2879,8 @@ export function YouTubeMusicScreen({
               {youtubeArtistSection}
             </>
           ) : null}
+          {!activeMedia ? desktopMusicModeTabs : null}
         </View>
-        {!activeMedia ? desktopMusicModeTabs : null}
         {activeMedia ? (
           <View
             key="youtube-player-module"
@@ -2891,6 +2891,10 @@ export function YouTubeMusicScreen({
                 width: windowWidth,
                 marginLeft: -16 * interfaceSizeScale,
               },
+              isStickyMobilePlayer && Platform.OS === 'web' && ({
+                position: 'sticky',
+                top: 0,
+              } as any),
             ]}
           >
           <View
