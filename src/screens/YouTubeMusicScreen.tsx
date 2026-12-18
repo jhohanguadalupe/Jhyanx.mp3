@@ -29,6 +29,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import {
   createListeningSessionId,
+  LISTENING_PLAY_THRESHOLD_MS,
   loadListeningSessions,
   saveListeningSessions,
   upsertListeningSession,
@@ -40,6 +41,7 @@ import {
   fetchYouTubeArtistMusicPage,
   fetchYouTubePlaylistVideos,
   filterYouTubeMusicSongs,
+  isYouTubeShortVideo,
   isYouTubeMusicSubscription,
   searchYouTubeMusic,
   subscribeToYouTubeChannel,
@@ -82,6 +84,7 @@ interface ActivePlayerMedia {
   embedUrl: string;
   url: string;
   thumbnailUrl?: string;
+  durationSeconds?: number;
   autoPlay?: boolean;
   startAtSeconds?: number;
 }
@@ -116,7 +119,7 @@ function buildPlayableEmbedUrl(
 }
 
 function videosToMediaQueue(videos: YouTubeVideoItem[]): ActivePlayerMedia[] {
-  return videos.map((v) => ({
+  return videos.filter((video) => !isYouTubeShortVideo(video)).map((v) => ({
     id: v.id,
     title: v.title,
     subtitle: v.channelTitle,
@@ -124,6 +127,7 @@ function videosToMediaQueue(videos: YouTubeVideoItem[]): ActivePlayerMedia[] {
     embedUrl: v.embedUrl,
     url: v.url,
     thumbnailUrl: v.thumbnailUrl,
+    durationSeconds: v.durationSeconds,
   }));
 }
 
@@ -152,7 +156,7 @@ function mergeYouTubeVideosById(...lists: YouTubeVideoItem[][]): YouTubeVideoIte
   const merged: YouTubeVideoItem[] = [];
   for (const list of lists) {
     for (const video of list) {
-      if (!video?.id || seen.has(video.id)) continue;
+      if (!video?.id || isYouTubeShortVideo(video) || seen.has(video.id)) continue;
       seen.add(video.id);
       merged.push(video);
     }
@@ -252,7 +256,7 @@ function buildYouTubeEmbedHtml(
           }
           if (d && d.event === 'infoDelivery' && d.info &&
               typeof d.info.currentTime === 'number' && window.ReactNativeWebView) {
-            window.ReactNativeWebView.postMessage('YT_TIME:' + d.info.currentTime);
+            window.ReactNativeWebView.postMessage('YT_TIME:' + d.info.currentTime + ':' + (Number(d.info.duration) || 0));
           }
           if (isEnded && !endedSent) {
             endedSent = true;
@@ -317,12 +321,12 @@ export function YouTubeMusicScreen({
   } = usePlayer();
 
   const youtubeBookmarks = useMemo(
-    () => onlineBookmarks.filter((b) => b.platform === 'youtube'),
+    () => onlineBookmarks.filter((b) => b.platform === 'youtube' && !isYouTubeShortVideo({ title: b.title, url: b.url })),
     [onlineBookmarks]
   );
 
   const youtubeMusicLikes = useMemo(
-    () => youtubeLikedVideos.filter((v) => v.isMusic),
+    () => youtubeLikedVideos.filter((v) => v.isMusic && !isYouTubeShortVideo(v)),
     [youtubeLikedVideos]
   );
 
@@ -376,7 +380,7 @@ export function YouTubeMusicScreen({
     [storedTasteAdditions, tasteAdditionsStorageKey]
   );
   const effectiveYoutubeRecommended = useMemo(
-    () => mergeYouTubeVideosById(tasteAddedVideos, youtubeRecommended),
+    () => mergeYouTubeVideosById(tasteAddedVideos, youtubeRecommended).filter((video) => !isYouTubeShortVideo(video)),
     [tasteAddedVideos, youtubeRecommended]
   );
   const [artistMixLoading, setArtistMixLoading] = useState(false);
@@ -447,13 +451,11 @@ export function YouTubeMusicScreen({
     mobileWebMusicMode === 'artistMix' ||
     (mobileWebMusicMode === 'individual' &&
       (visibleChannelSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
-    (mobileWebMusicMode === 'tastes' && activeFilter === 'home' &&
-      Boolean(googleAccessToken) &&
-      (effectiveYoutubeRecommended.length > 0 || youtubeMixLoading))
+    (mobileWebMusicMode === 'tastes' && activeFilter === 'home')
   );
   const isYouTubeSearchView = searchResults !== null && !isArtistResultView;
   const webVideoWidth = isDesktopWeb
-    ? Math.max(220, Math.min(windowWidth * (hasDesktopQueue ? 0.58 : 0.82), windowHeight * 0.68 * (16 / 9)))
+    ? Math.max(220, Math.min(windowWidth * (hasDesktopQueue ? 0.62 : 0.82), windowHeight * 0.78 * (16 / 9)))
     : Math.max(180, Math.min(windowWidth - 56, windowHeight * 0.68 * (16 / 9)));
   const webVideoHeight = webVideoWidth * (9 / 16);
   const [showAllLikes, setShowAllLikes] = useState(false);
@@ -524,11 +526,18 @@ export function YouTubeMusicScreen({
     }
   }, [getValidGoogleAccessToken, googleProfile?.id]);
 
-  const recordYouTubeListeningPosition = useCallback((position: number) => {
+  const recordYouTubeListeningPosition = useCallback((position: number, durationSeconds?: number) => {
     const media = activeMedia;
     if (!media || !ytPlayingRef.current || !Number.isFinite(position) || position < 0) return;
+    const durationMs = (media.durationSeconds || durationSeconds || 0) * 1000;
     let session = youtubeListeningSessionRef.current;
-    if (!session || session.trackId !== media.id) {
+    const previous = lastYoutubeListeningPositionRef.current;
+    const restarted = Boolean(
+      session && session.trackId === media.id && previous?.videoId === media.id &&
+      (session.completed || session.playCounted) && position + 2 < previous.position
+    );
+    if (!session || session.trackId !== media.id || restarted) {
+      if (session) void upsertListeningSession(session, googleProfile?.id || 'guest');
       const now = Date.now();
       session = {
         id: createListeningSessionId('youtube'),
@@ -539,6 +548,7 @@ export function YouTubeMusicScreen({
         imageUri: media.thumbnailUrl || `https://i.ytimg.com/vi/${media.id}/hqdefault.jpg`,
         channelId: media.channelId,
         listenedMs: 0,
+        durationMs: durationMs > 0 ? Math.round(durationMs) : undefined,
         startedAt: now,
         updatedAt: now,
       };
@@ -548,7 +558,6 @@ export function YouTubeMusicScreen({
       return;
     }
 
-    const previous = lastYoutubeListeningPositionRef.current;
     lastYoutubeListeningPositionRef.current = { videoId: media.id, position };
     if (!previous || previous.videoId !== media.id) return;
     const deltaSeconds = position - previous.position;
@@ -557,11 +566,33 @@ export function YouTubeMusicScreen({
     if (deltaSeconds <= 0 || deltaSeconds > 6) return;
     const now = Date.now();
     session.listenedMs += Math.min(6000, Math.round(deltaSeconds * 1000));
+    if (durationMs > 0) session.durationMs = Math.round(durationMs);
+    if (session.listenedMs >= LISTENING_PLAY_THRESHOLD_MS) session.playCounted = true;
     session.updatedAt = now;
     void upsertListeningSession(session, googleProfile?.id || 'guest').then(() => {
       void syncYouTubeSummaryIfAuthorized();
     });
   }, [activeMedia, googleProfile?.id, syncYouTubeSummaryIfAuthorized]);
+
+  const finalizeYouTubeListeningSession = useCallback(() => {
+    const session = youtubeListeningSessionRef.current;
+    if (!session) return;
+    const media = activeMediaRef.current;
+    if (!session.durationMs && media?.id === session.trackId && media.durationSeconds) {
+      session.durationMs = Math.round(media.durationSeconds * 1000);
+    }
+    session.completed = true;
+    if (
+      session.durationMs && session.durationMs < LISTENING_PLAY_THRESHOLD_MS &&
+      session.listenedMs >= session.durationMs * 0.5
+    ) session.playCounted = true;
+    session.updatedAt = Date.now();
+    youtubeListeningSessionRef.current = null;
+    lastYoutubeListeningPositionRef.current = null;
+    void upsertListeningSession(session, googleProfile?.id || 'guest').then(() => {
+      void syncYouTubeSummaryIfAuthorized();
+    });
+  }, [googleProfile?.id, syncYouTubeSummaryIfAuthorized]);
 
   useEffect(() => {
     if (!googleProfile?.id) return;
@@ -686,7 +717,7 @@ export function YouTubeMusicScreen({
           const parsed: unknown = raw ? JSON.parse(raw) : null;
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const saved = parsed as { videos?: unknown; channelNames?: unknown };
-            if (Array.isArray(saved.videos)) videos = saved.videos.filter(isYouTubeVideoItem);
+            if (Array.isArray(saved.videos)) videos = saved.videos.filter(isYouTubeVideoItem).filter((video) => !isYouTubeShortVideo(video));
             if (typeof saved.channelNames === 'string') channelNames = saved.channelNames;
           }
         } catch {
@@ -720,7 +751,7 @@ export function YouTubeMusicScreen({
         let videos: YouTubeVideoItem[] = [];
         try {
           const parsed: unknown = raw ? JSON.parse(raw) : [];
-          if (Array.isArray(parsed)) videos = parsed.filter(isYouTubeVideoItem);
+          if (Array.isArray(parsed)) videos = parsed.filter(isYouTubeVideoItem).filter((video) => !isYouTubeShortVideo(video));
         } catch {
           videos = [];
         }
@@ -848,7 +879,7 @@ export function YouTubeMusicScreen({
           };
           const media = saved.media;
           if (
-            media && typeof media.id === 'string' && typeof media.embedUrl === 'string' &&
+            media && typeof media.id === 'string' && !isYouTubeShortVideo(media) && typeof media.embedUrl === 'string' &&
             typeof media.url === 'string' && typeof media.title === 'string'
           ) {
             const position = Number.isFinite(saved.position) ? Math.max(0, Number(saved.position)) : 0;
@@ -860,7 +891,8 @@ export function YouTubeMusicScreen({
             const queue = Array.isArray(saved.queue)
               ? saved.queue.filter((item) => item && typeof item.id === 'string' && typeof item.embedUrl === 'string')
               : [media];
-            const safeQueue = queue.length > 0 ? queue : [media];
+            const safeQueue = queue.filter((item) => !isYouTubeShortVideo(item));
+            if (safeQueue.length === 0) return;
             const queueIndex = Number.isInteger(saved.queueIndex)
               ? Math.max(0, Math.min(Number(saved.queueIndex), safeQueue.length - 1))
               : Math.max(0, safeQueue.findIndex((item) => item.id === media.id));
@@ -1046,8 +1078,9 @@ export function YouTubeMusicScreen({
   }, [playNonce]);
 
   const displayedLikes = useMemo(() => {
+    const nonShortLikes = youtubeLikedVideos.filter((video) => !isYouTubeShortVideo(video));
     if (showAllLikes || youtubeMusicLikes.length === 0) {
-      return youtubeLikedVideos;
+      return nonShortLikes;
     }
     return youtubeMusicLikes;
   }, [showAllLikes, youtubeLikedVideos, youtubeMusicLikes]);
@@ -1085,8 +1118,9 @@ export function YouTubeMusicScreen({
   };
 
   const orderedSearchResults = useMemo(() => {
-    if (!searchResults || !isArtistResultView) return searchResults;
-    const videos = [...searchResults];
+    if (!searchResults) return null;
+    const videos = searchResults.filter((video) => !isYouTubeShortVideo(video));
+    if (!isArtistResultView) return videos;
     videos.sort((a, b) => {
       if (artistSortOrder === 'popular') {
         return (b.viewCount || 0) - (a.viewCount || 0);
@@ -1382,16 +1416,19 @@ export function YouTubeMusicScreen({
       seed?: string,
       source: 'mix' | 'other' = 'other'
     ) => {
-      if (items.length === 0) return;
-      const safeIndex = Math.max(0, Math.min(index, items.length - 1));
-      const target = { ...items[safeIndex], autoPlay: true };
+      const allowedItems = items.filter((item) => !isYouTubeShortVideo(item));
+      if (allowedItems.length === 0) return;
+      const requestedId = items[Math.max(0, Math.min(index, items.length - 1))]?.id;
+      const requestedIndex = allowedItems.findIndex((item) => item.id === requestedId);
+      const safeIndex = requestedIndex >= 0 ? requestedIndex : 0;
+      const target = { ...allowedItems[safeIndex], autoPlay: true };
       stopNativeAudioRef.current();
       pauseForExternalPlayback();
       playbackPositionRef.current = 0;
       setIsCompactPlayerDismissed(false);
       endedKeyRef.current = null;
       webAckRef.current = false;
-      setYtQueue(items);
+      setYtQueue(allowedItems);
       setYtQueueIndex(safeIndex);
       setYtQueueSource(source);
       setActiveMedia(target);
@@ -1413,7 +1450,7 @@ export function YouTubeMusicScreen({
       try {
         const raw = await AsyncStorage.getItem(tasteAdditionsStorageKey);
         const parsed: unknown = raw ? JSON.parse(raw) : [];
-        existing = Array.isArray(parsed) ? parsed.filter(isYouTubeVideoItem) : [];
+        existing = Array.isArray(parsed) ? parsed.filter(isYouTubeVideoItem).filter((item) => !isYouTubeShortVideo(item)) : [];
       } catch {
         existing = [];
       }
@@ -1995,16 +2032,33 @@ export function YouTubeMusicScreen({
           ytPlayingRef.current = true;
           syncBackgroundSessionPlayback(true);
         }
-        if (playerState === 2 || playerState === 0) {
+        if (playerState === 2) {
           setIsYoutubePlaying(false);
           ytPlayingRef.current = false;
+          if (activeMediaRef.current) {
+            lastYoutubeListeningPositionRef.current = {
+              videoId: activeMediaRef.current.id,
+              position: playbackPositionRef.current,
+            };
+          }
+          if (youtubeListeningSessionRef.current) {
+            void upsertListeningSession(youtubeListeningSessionRef.current, googleProfile?.id || 'guest');
+          }
+          syncBackgroundSessionPlayback(false);
+        }
+        if (playerState === 0) {
+          setIsYoutubePlaying(false);
+          ytPlayingRef.current = false;
+          finalizeYouTubeListeningSession();
           syncBackgroundSessionPlayback(false);
         }
         if (d?.event === 'infoDelivery' && typeof d.info?.currentTime === 'number') {
           playbackPositionRef.current = Math.max(0, d.info.currentTime);
           persistPlaybackRef.current();
+          recordYouTubeListeningPosition(d.info.currentTime, Number(d.info.duration) || undefined);
         }
         if (isEnded) {
+          finalizeYouTubeListeningSession();
           handleVideoEndedRef.current();
         }
       } catch {
@@ -2019,7 +2073,7 @@ export function YouTubeMusicScreen({
         webRegisterTimerRef.current = null;
       }
     };
-  }, [syncBackgroundSessionPlayback]);
+  }, [finalizeYouTubeListeningSession, googleProfile?.id, recordYouTubeListeningPosition, syncBackgroundSessionPlayback]);
 
   const scrollToListeningModes = () => {
     requestAnimationFrame(() => {
@@ -2356,7 +2410,49 @@ export function YouTubeMusicScreen({
     }
   };
 
-  const isStickyMobilePlayer = isAppPhone && !compact && Boolean(activeMedia);
+  const isStickyMobilePlayer = isPhoneExperience && !compact && Boolean(activeMedia);
+  const desktopMusicModeTabs = isDesktopWeb && !compact && (activeFilter === 'home' || isYouTubeSearchView) ? (
+    <View style={[styles.desktopModeSelector, { marginBottom: 10 * interfaceSizeScale }]}>
+      <View style={[styles.desktopModeTabs, { gap: 4 * interfaceSizeScale, padding: 4 * interfaceSizeScale, borderRadius: 14 * interfaceSizeScale }]}>
+        {([
+          ['tastes', 'Tus gustos'],
+          ['artistMix', 'Mezcla de artistas'],
+          ['individual', 'Artista individual'],
+        ] as const).map(([mode, label]) => (
+          <TouchableOpacity
+            key={`desktop-${mode}`}
+            style={[styles.desktopModeTab, { minWidth: 0, flex: 1, paddingHorizontal: 8 * interfaceSizeScale, paddingVertical: 9 * interfaceSizeScale, borderRadius: 11 * interfaceSizeScale }, !isYouTubeSearchView && mobileWebMusicMode === mode && styles.desktopModeTabActive]}
+            onPress={() => {
+              setMobileWebMusicMode(mode);
+              setActiveFilter('home');
+              setSearchResults(null);
+              setSearchError(null);
+              setIsArtistResultView(false);
+              if (mode === 'artistMix') {
+                if (selectedMixArtistIds.length === 0) {
+                  setIsArtistMixPickerOpen(true);
+                } else if (
+                  artistSelectionLoaded && artistMixVideos.length === 0 &&
+                  !artistMixLoading && artistMixSubscriptions.length > 0
+                ) {
+                  setIsArtistMixPickerOpen(false);
+                  void handleBuildArtistMix();
+                } else if (artistMixVideos.length > 0) {
+                  setIsArtistMixPickerOpen(false);
+                }
+              }
+            }}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: !isYouTubeSearchView && mobileWebMusicMode === mode }}
+          >
+            <Text style={[styles.desktopModeTabText, !isYouTubeSearchView && mobileWebMusicMode === mode && styles.desktopModeTabTextActive]} numberOfLines={1}>
+              {label}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+    </View>
+  ) : null;
   const activeChannelAvatar = activeMedia
     ? youtubeSubscriptions.find(
         (channel) => activeMedia.channelId
@@ -2515,48 +2611,7 @@ export function YouTubeMusicScreen({
             </>
           ) : null}
         </View>
-        {isDesktopWeb && !compact ? (
-          <View style={[styles.desktopModeSelector, { marginBottom: 12 * interfaceSizeScale }]}>
-            <View style={[styles.desktopModeTabs, { gap: 8 * interfaceSizeScale, padding: 5 * interfaceSizeScale, borderRadius: 16 * interfaceSizeScale }]}>
-              {([
-                ['tastes', 'Tus gustos'],
-                ['artistMix', 'Mezcla de artistas'],
-                ['individual', 'Artista individual'],
-              ] as const).map(([mode, label]) => (
-                <TouchableOpacity
-                  key={`desktop-${mode}`}
-                  style={[styles.desktopModeTab, { minWidth: 132 * interfaceSizeScale, paddingHorizontal: 15 * interfaceSizeScale, paddingVertical: 9 * interfaceSizeScale, borderRadius: 12 * interfaceSizeScale }, !isYouTubeSearchView && mobileWebMusicMode === mode && styles.desktopModeTabActive]}
-                  onPress={() => {
-                    setMobileWebMusicMode(mode);
-                    setActiveFilter('home');
-                    setSearchResults(null);
-                    setSearchError(null);
-                    setIsArtistResultView(false);
-                    if (mode === 'artistMix') {
-                      if (selectedMixArtistIds.length === 0) {
-                        setIsArtistMixPickerOpen(true);
-                      } else if (
-                        artistSelectionLoaded && artistMixVideos.length === 0 &&
-                        !artistMixLoading && artistMixSubscriptions.length > 0
-                      ) {
-                        setIsArtistMixPickerOpen(false);
-                        void handleBuildArtistMix();
-                      } else if (artistMixVideos.length > 0) {
-                        setIsArtistMixPickerOpen(false);
-                      }
-                    }
-                  }}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: !isYouTubeSearchView && mobileWebMusicMode === mode }}
-                >
-                  <Text style={[styles.desktopModeTabText, !isYouTubeSearchView && mobileWebMusicMode === mode && styles.desktopModeTabTextActive]}>
-                    {label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-        ) : null}
+        {!activeMedia ? desktopMusicModeTabs : null}
         {activeMedia ? (
           <View
             key="youtube-player-module"
@@ -2579,7 +2634,7 @@ export function YouTubeMusicScreen({
                 flexDirection: 'column',
               },
               !compact && Platform.OS === 'web' && {
-                width: webVideoWidth + 24,
+                width: isStickyMobilePlayer ? windowWidth : webVideoWidth,
                 alignSelf: isDesktopWeb ? 'stretch' : 'center',
               },
             ]}
@@ -2607,14 +2662,21 @@ export function YouTubeMusicScreen({
               },
               !compact &&
                 Platform.OS === 'web' && {
-                  width: webVideoWidth + 24,
+                  width: isStickyMobilePlayer ? windowWidth : webVideoWidth,
                   alignSelf: isDesktopWeb ? 'stretch' : 'center',
                 },
+              isDesktopWeb && !compact && {
+                padding: 0,
+                marginBottom: 18 * interfaceSizeScale,
+                borderRadius: 0,
+                borderWidth: 0,
+                backgroundColor: 'transparent',
+              },
             ]}
           >
-            {!isAppPhone || compact ? (
+            {!isPhoneExperience || compact ? (
             <View style={[styles.playerTop, { gap: 7 * interfaceSizeScale, marginBottom: 8 * interfaceSizeScale }]}>
-              {!isAppPhone || compact ? (
+              {!isPhoneExperience || compact ? (
                 <View style={styles.playerMeta}>
                   <Text style={styles.playerTitle} numberOfLines={1}>
                     {activeMedia.title}
@@ -2694,7 +2756,7 @@ export function YouTubeMusicScreen({
             </View>
             ) : null}
 
-            {!compact && isAppPhone ? (
+            {!compact && isPhoneExperience ? (
               <View style={[styles.playerAccentLine, { backgroundColor: accentColor }]} />
             ) : null}
             <View
@@ -2714,9 +2776,10 @@ export function YouTubeMusicScreen({
                   },
                 Platform.OS === 'web' &&
                   !compact && {
-                    width: webVideoWidth,
-                    height: webVideoHeight,
-                    alignSelf: 'center',
+                    width: isStickyMobilePlayer ? windowWidth : webVideoWidth,
+                    height: isStickyMobilePlayer ? windowWidth * (9 / 16) : webVideoHeight,
+                    alignSelf: isStickyMobilePlayer ? 'stretch' : 'center',
+                    borderRadius: isStickyMobilePlayer || isDesktopWeb ? 0 : undefined,
                   },
               ]}
             >
@@ -2758,24 +2821,37 @@ export function YouTubeMusicScreen({
                       setHasStartedPlayback(true);
                       ytPlayingRef.current = true;
                       syncBackgroundSessionPlayback(true);
-                    } else if (message === 'YT_STATE:2' || message === 'YT_STATE:0') {
+                    } else if (message === 'YT_STATE:2') {
                       setIsYoutubePlaying(false);
                       ytPlayingRef.current = false;
-                      lastYoutubeListeningPositionRef.current = null;
+                      if (activeMediaRef.current) {
+                        lastYoutubeListeningPositionRef.current = {
+                          videoId: activeMediaRef.current.id,
+                          position: playbackPositionRef.current,
+                        };
+                      }
                       if (youtubeListeningSessionRef.current) {
                         void upsertListeningSession(youtubeListeningSessionRef.current, googleProfile?.id || 'guest');
                       }
                       syncBackgroundSessionPlayback(false);
+                    } else if (message === 'YT_STATE:0') {
+                      setIsYoutubePlaying(false);
+                      ytPlayingRef.current = false;
+                      finalizeYouTubeListeningSession();
+                      syncBackgroundSessionPlayback(false);
                     } else if (message.startsWith('YT_TIME:')) {
-                      const position = Number(message.slice('YT_TIME:'.length));
+                      const [rawPosition, rawDuration] = message.slice('YT_TIME:'.length).split(':');
+                      const position = Number(rawPosition);
+                      const duration = Number(rawDuration);
                       if (Number.isFinite(position) && position >= 0) {
                         playbackPositionRef.current = position;
                         persistPlaybackRef.current();
-                        recordYouTubeListeningPosition(position);
+                        recordYouTubeListeningPosition(position, Number.isFinite(duration) && duration > 0 ? duration : undefined);
                       }
                     } else if (message === 'YT_ENDED') {
                       // A just-loaded video can briefly report "ended"; ignore that.
                       if (Date.now() - lastBgAdvanceRef.current < 4000) return;
+                      finalizeYouTubeListeningSession();
                       handleVideoEnded();
                     }
                   }}
@@ -2783,7 +2859,7 @@ export function YouTubeMusicScreen({
               )}
             </View>
 
-            {isAppPhone && !compact ? (
+            {isPhoneExperience && !compact ? (
               <View style={[styles.playerDetails, { paddingHorizontal: 14 * interfaceSizeScale, paddingTop: 12 * interfaceSizeScale, paddingBottom: 10 * interfaceSizeScale }]}>
                 <View style={styles.playerDetailHeading}>
                   <Text style={[styles.playerDetailTitle, { flex: 1, fontSize: 17 * interfaceSizeScale, lineHeight: 22 * interfaceSizeScale }]} numberOfLines={2}>
@@ -2858,7 +2934,7 @@ export function YouTubeMusicScreen({
               </View>
             ) : null}
 
-            {!compact && !isAppPhone && ytQueue.length > 1 && ytQueueIndex >= 0 ? (
+            {!compact && !isPhoneExperience && ytQueue.length > 1 && ytQueueIndex >= 0 ? (
               <Text style={styles.upNextText} numberOfLines={1}>
                 {ytQueueSource === 'mix' && ytQueueIndex >= ytQueue.length - 1
                   ? `Última del mix (${ytQueue.length}/${ytQueue.length}) • Al terminar se remezclará automáticamente`
@@ -2874,11 +2950,10 @@ export function YouTubeMusicScreen({
             mobileWebMusicMode === 'artistMix' ||
             (mobileWebMusicMode === 'individual' &&
               (visibleChannelSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
-            (mobileWebMusicMode === 'tastes' && activeFilter === 'home' &&
-              googleAccessToken &&
-              (effectiveYoutubeRecommended.length > 0 || youtubeMixLoading))
+            (mobileWebMusicMode === 'tastes' && activeFilter === 'home')
           ) ? (
-            <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 82, width: Math.min(windowWidth * 0.3, 420) }]}>
+            <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 132, width: Math.min(windowWidth * 0.32, 440) }]}>
+              {desktopMusicModeTabs}
               {!isArtistResultView && searchResults !== null ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
@@ -3152,7 +3227,7 @@ export function YouTubeMusicScreen({
                     )}
                   </ScrollView>
                 </>
-              ) : mobileWebMusicMode === 'tastes' && activeFilter === 'home' && googleAccessToken ? (
+              ) : mobileWebMusicMode === 'tastes' && activeFilter === 'home' ? (
                 <>
                   <View style={styles.desktopQueueHeader}>
                     <View style={styles.desktopQueueHeading}>
@@ -3169,23 +3244,34 @@ export function YouTubeMusicScreen({
                       <Text style={styles.mixBtnText}>{youtubeMixLoading ? '…' : 'Mezclar'}</Text>
                     </TouchableOpacity>
                   </View>
-                  <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
-                    {visibleRecommended.map((video) => (
-                      <VideoTrackRow
-                        key={`desktop-mix-${video.id}`}
-                        video={video}
-                        isActive={activeMedia.id === video.id}
-                        accentColor={accentColor}
-                        onPress={() => {
-                          const index = effectiveYoutubeRecommended.findIndex((item) => item.id === video.id);
-                          playFromQueue(videosToMediaQueue(effectiveYoutubeRecommended), Math.max(0, index), video.channelTitle, 'mix');
-                        }}
-                      />
-                    ))}
-                    {youtubeMixLoading && effectiveYoutubeRecommended.length === 0 ? (
-                      <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Armando tu mix…</Text></View>
-                    ) : null}
-                  </ScrollView>
+                  {!googleAccessToken ? (
+                    <View style={[styles.mobileWebEmptyCard, { flex: 1, justifyContent: 'center' }]}>
+                      <Text style={styles.mobileWebEmptyTitle}>Conecta tu cuenta</Text>
+                      <Text style={styles.mobileWebEmptyText}>Inicia sesión para cargar canciones según tus gustos.</Text>
+                      <TouchableOpacity style={styles.artistMixBuildButton} onPress={openAccountModal}>
+                        <Ionicons name="logo-google" size={15} color="#061015" />
+                        <Text style={styles.artistMixBuildButtonText}>Iniciar sesión</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <ScrollView style={styles.desktopQueueScroll} showsVerticalScrollIndicator>
+                      {visibleRecommended.map((video) => (
+                        <VideoTrackRow
+                          key={`desktop-mix-${video.id}`}
+                          video={video}
+                          isActive={activeMedia.id === video.id}
+                          accentColor={accentColor}
+                          onPress={() => {
+                            const index = effectiveYoutubeRecommended.findIndex((item) => item.id === video.id);
+                            playFromQueue(videosToMediaQueue(effectiveYoutubeRecommended), Math.max(0, index), video.channelTitle, 'mix');
+                          }}
+                        />
+                      ))}
+                      {youtubeMixLoading && effectiveYoutubeRecommended.length === 0 ? (
+                        <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.cyan} /><Text style={styles.loadingText}>Armando tu mix…</Text></View>
+                      ) : null}
+                    </ScrollView>
+                  )}
                 </>
               ) : null}
             </View>

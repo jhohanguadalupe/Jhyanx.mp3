@@ -97,5 +97,8 @@ function isSessionRecord(value: unknown): value is ListeningSessionRecord {
   return typeof record.id === 'string' && record.source === 'youtube' &&
     typeof record.trackId === 'string' && typeof record.title === 'string' &&
     typeof record.artist === 'string' && typeof record.listenedMs === 'number' &&
+    (record.durationMs === undefined || (typeof record.durationMs === 'number' && Number.isFinite(record.durationMs))) &&
+    (record.completed === undefined || typeof record.completed === 'boolean') &&
+    (record.playCounted === undefined || typeof record.playCounted === 'boolean') &&
     typeof record.startedAt === 'number' && typeof record.updatedAt === 'number';
 }

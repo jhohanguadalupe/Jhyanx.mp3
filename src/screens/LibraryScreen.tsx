@@ -73,6 +73,9 @@ export function LibraryScreen() {
   const [sortMenu, setSortMenu] = useState<SortMenu>(null);
   const [selectedTrack, setSelectedTrack] = useState<Track | null>(null);
   const prefetchMetadataRef = useRef(prefetchTrackMetadata);
+  const coverWarmQueueRef = useRef<Track[]>([]);
+  const coverWarmIdsRef = useRef(new Set<string>());
+  const coverWarmRunningRef = useRef(false);
   useEffect(() => {
     prefetchMetadataRef.current = prefetchTrackMetadata;
   }, [prefetchTrackMetadata]);
@@ -98,6 +101,33 @@ export function LibraryScreen() {
     },
     []
   );
+
+  // Album covers are extracted into the app's private Documents folder by
+  // audioMetadata.ts, not the OS cache. Warm the remaining covers gradually
+  // after the first list render so later scrolls and app launches are instant.
+  useEffect(() => {
+    for (const track of allTracks) {
+      if (track.source === 'url' || track.artworkUri || coverWarmIdsRef.current.has(track.id)) continue;
+      coverWarmIdsRef.current.add(track.id);
+      coverWarmQueueRef.current.push(track);
+    }
+
+    if (coverWarmRunningRef.current || coverWarmQueueRef.current.length === 0) return;
+    coverWarmRunningRef.current = true;
+    void (async () => {
+      try {
+        while (coverWarmQueueRef.current.length > 0) {
+          const batch = coverWarmQueueRef.current.splice(0, 4);
+          await prefetchMetadataRef.current(batch);
+          if (coverWarmQueueRef.current.length > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 120));
+          }
+        }
+      } finally {
+        coverWarmRunningRef.current = false;
+      }
+    })();
+  }, [allTracks]);
 
   const filteredTracks = useMemo(() => {
     let base: Track[] = allTracks;

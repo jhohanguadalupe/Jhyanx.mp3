@@ -15,6 +15,7 @@ export interface YouTubeVideoItem {
   publishedAt?: string;
   viewCount?: number;
   durationSeconds?: number;
+  isShort?: boolean;
   thumbnailUrl: string;
   url: string;
   embedUrl: string;
@@ -58,6 +59,65 @@ const NON_SONG_TITLE_RE =
 
 const SPAM_COVER_CHANNEL_RE = /\b(covers duo|karaoke|parodia|doble|tributo)\b/i;
 const MIN_MUSIC_DURATION_SECONDS = 90;
+const YOUTUBE_SHORT_MARKER_RE = /(?:#shorts?\b|\byoutube(?:-nocookie)?\.com\/shorts\/|\bshorts?\s*(?:video|clip)\b)/i;
+
+export function isYouTubeShortVideo(video: Partial<YouTubeVideoItem> & { description?: string }): boolean {
+  return video.isShort === true || YOUTUBE_SHORT_MARKER_RE.test(
+    `${video.title || ''} ${video.description || ''} ${video.url || ''} ${video.embedUrl || ''}`
+  );
+}
+
+function isShortFormat(
+  title: string,
+  description: string,
+  thumbnails: Record<string, { url?: string; width?: number; height?: number }> | undefined,
+  durationSeconds?: number
+): boolean {
+  if (YOUTUBE_SHORT_MARKER_RE.test(`${title} ${description}`)) return true;
+  if (!durationSeconds || durationSeconds > 180) return false;
+  return Object.values(thumbnails || {}).some((thumbnail) =>
+    Boolean(thumbnail.width && thumbnail.height && thumbnail.height > thumbnail.width * 1.08)
+  );
+}
+
+async function filterShortYouTubeVideos(
+  accessToken: string,
+  candidates: YouTubeVideoItem[]
+): Promise<YouTubeVideoItem[]> {
+  if (candidates.length === 0) return [];
+  const details = new Map<string, { title: string; description: string; thumbnails: any; durationSeconds: number }>();
+  for (let offset = 0; offset < candidates.length; offset += 50) {
+    const ids = candidates.slice(offset, offset + 50).map((candidate) => candidate.id);
+    try {
+      const response = await fetchJsonWithAuth(
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(ids.join(','))}`,
+        accessToken
+      );
+      for (const item of response.items || []) {
+        details.set(item.id, {
+          title: item.snippet?.title || '',
+          description: item.snippet?.description || '',
+          thumbnails: item.snippet?.thumbnails,
+          durationSeconds: parseIsoDurationSeconds(item.contentDetails?.duration),
+        });
+      }
+    } catch {
+      // Keep known non-Short results if YouTube temporarily rejects enrichment.
+    }
+  }
+  return candidates
+    .map((candidate) => {
+      const metadata = details.get(candidate.id);
+      if (!metadata) return candidate;
+      return {
+        ...candidate,
+        title: metadata.title || candidate.title,
+        durationSeconds: metadata.durationSeconds || candidate.durationSeconds,
+        isShort: isShortFormat(metadata.title || candidate.title, metadata.description, metadata.thumbnails, metadata.durationSeconds),
+      };
+    })
+    .filter((candidate) => !isYouTubeShortVideo(candidate));
+}
 
 function parseIsoDurationSeconds(iso?: string): number {
   if (!iso) return 0;
@@ -219,7 +279,7 @@ export async function fetchYouTubeLikedVideos(
   accessToken: string
 ): Promise<YouTubeVideoItem[]> {
   const data = await fetchJsonWithAuth(
-    'https://www.googleapis.com/youtube/v3/videos?part=snippet,topicDetails&myRating=like&maxResults=50',
+    'https://www.googleapis.com/youtube/v3/videos?part=snippet,topicDetails,contentDetails&myRating=like&maxResults=50',
     accessToken
   );
   const items: any[] = data.items || [];
@@ -227,6 +287,9 @@ export async function fetchYouTubeLikedVideos(
     const categoryId = item.snippet?.categoryId;
     const channelTitle = item.snippet?.channelTitle || 'YouTube';
     const title = item.snippet?.title || 'Video sin título';
+    const description = item.snippet?.description || '';
+    const durationSeconds = parseIsoDurationSeconds(item.contentDetails?.duration);
+    const isShort = isShortFormat(title, description, item.snippet?.thumbnails, durationSeconds);
     const topics: string[] = item.topicDetails?.topicCategories || [];
     const hasNonMusicTopic = topics.some((t) => NON_MUSIC_TOPIC_RE.test(t));
     const looksMusic =
@@ -243,10 +306,12 @@ export async function fetchYouTubeLikedVideos(
       channelId: item.snippet?.channelId,
       categoryId,
       isMusic: looksMusic && !NON_MUSIC_CHANNEL_NAME_RE.test(channelTitle),
+      isShort,
+      durationSeconds,
       thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
       ...urls,
     };
-  });
+  }).filter((video: YouTubeVideoItem) => !isYouTubeShortVideo(video));
 }
 
 export async function fetchYouTubePlaylists(
@@ -276,7 +341,7 @@ export async function fetchYouTubePlaylistVideos(
     accessToken
   );
   const items: any[] = data.items || [];
-  return items
+  const candidates = items
     .map((item): YouTubeVideoItem | null => {
       const videoId = item.snippet?.resourceId?.videoId;
       if (!videoId) return null;
@@ -284,6 +349,7 @@ export async function fetchYouTubePlaylistVideos(
       return {
         id: videoId,
         title: item.snippet?.title || 'Video',
+        isShort: isShortFormat(item.snippet?.title || '', item.snippet?.description || '', item.snippet?.thumbnails),
         channelTitle:
           item.snippet?.videoOwnerChannelTitle ||
           item.snippet?.channelTitle ||
@@ -295,6 +361,7 @@ export async function fetchYouTubePlaylistVideos(
       };
     })
     .filter((x): x is YouTubeVideoItem => Boolean(x));
+  return filterShortYouTubeVideos(accessToken, candidates);
 }
 
 export async function fetchYouTubeArtistMusicPage(
@@ -421,7 +488,7 @@ export async function searchYouTubeMusic(
     accessToken
   );
   const items: any[] = data.items || [];
-  return items
+  const candidates = items
     .map((item): YouTubeVideoItem | null => {
       const videoId = item.id?.videoId;
       if (!videoId) return null;
@@ -429,6 +496,7 @@ export async function searchYouTubeMusic(
       return {
         id: videoId,
         title: item.snippet?.title || 'Pista',
+        isShort: isShortFormat(item.snippet?.title || '', item.snippet?.description || '', item.snippet?.thumbnails),
         channelTitle: item.snippet?.channelTitle || 'YouTube Music',
         channelId: item.snippet?.channelId,
         isMusic: true,
@@ -437,6 +505,7 @@ export async function searchYouTubeMusic(
       };
     })
     .filter((x): x is YouTubeVideoItem => Boolean(x));
+  return filterShortYouTubeVideos(accessToken, candidates);
 }
 
 /** Finds a channel avatar only when YouTube's channel title closely matches the artist. */
@@ -519,9 +588,11 @@ async function fetchPopularMusicVideos(accessToken: string): Promise<YouTubeVide
       );
       for (const item of data.items || []) {
         const title: string = item.snippet?.title || '';
+        const description: string = item.snippet?.description || '';
         const channelTitle: string = item.snippet?.channelTitle || '';
         const seconds = parseIsoDurationSeconds(item.contentDetails?.duration);
-        if (item.snippet?.categoryId !== '10' || seconds < MIN_MUSIC_DURATION_SECONDS || seconds > 540) continue;
+        const isShort = isShortFormat(title, description, item.snippet?.thumbnails, seconds);
+        if (isShort || item.snippet?.categoryId !== '10' || seconds < MIN_MUSIC_DURATION_SECONDS || seconds > 540) continue;
         if (NON_SONG_TITLE_RE.test(title) || SPAM_COVER_CHANNEL_RE.test(channelTitle)) continue;
         videos.push({
           id: item.id,
@@ -530,6 +601,7 @@ async function fetchPopularMusicVideos(accessToken: string): Promise<YouTubeVide
           channelId: item.snippet?.channelId,
           categoryId: '10',
           isMusic: true,
+          isShort: false,
           publishedAt: item.snippet?.publishedAt,
           viewCount: Number(item.statistics?.viewCount || 0),
           durationSeconds: seconds,
@@ -583,11 +655,14 @@ async function filterValidMusicSongs(
       for (const item of data.items || []) {
         const categoryId: string | undefined = item.snippet?.categoryId;
         const title: string = item.snippet?.title || '';
+        const description: string = item.snippet?.description || '';
         const channelTitle: string = item.snippet?.channelTitle || '';
         const seconds = parseIsoDurationSeconds(item.contentDetails?.duration);
+        const isShort = isShortFormat(title, description, item.snippet?.thumbnails, seconds);
 
         // Must be official Music category (10), at least 1:30 and not spam/cover/megamix.
         if (categoryId !== '10') continue;
+        if (isShort) continue;
         if (
           seconds < MIN_MUSIC_DURATION_SECONDS ||
           (maxDurationSeconds !== null && seconds > maxDurationSeconds)
@@ -604,6 +679,7 @@ async function filterValidMusicSongs(
           channelId: item.snippet?.channelId,
           categoryId,
           isMusic: true,
+          isShort: false,
           publishedAt: item.snippet?.publishedAt,
           viewCount: Number(item.statistics?.viewCount || 0),
           durationSeconds: seconds,

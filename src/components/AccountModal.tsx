@@ -14,6 +14,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
@@ -39,6 +40,8 @@ const INTERFACE_SIZE_OPTIONS = [
 ] as const;
 
 export function AccountModal() {
+  const { width: windowWidth } = useWindowDimensions();
+  const isDesktopWeb = Platform.OS === 'web' && windowWidth >= 1000;
   const {
     googleWebClientId,
     googleAndroidClientId,
@@ -221,8 +224,8 @@ export function AccountModal() {
       animationType="slide"
       onRequestClose={closeAccountModal}
     >
-      <View style={styles.backdrop}>
-        <View style={[styles.sheet, { borderColor: accentColor }]}>
+      <View style={[styles.backdrop, isDesktopWeb && styles.webBackdrop]}>
+        <View style={[styles.sheet, isDesktopWeb && styles.webSheet, { borderColor: accentColor }]}>
           <View style={styles.header}>
             <Text style={styles.headerTitle}>Cuenta y Preferencias</Text>
             <TouchableOpacity onPress={closeAccountModal} style={styles.closeBtn}>
@@ -330,21 +333,23 @@ export function AccountModal() {
               )}
             </View>
 
-            <TouchableOpacity
-              style={styles.channelManageRow}
-              onPress={() => { setSummarySource('local'); closeAccountModal(); }}
-              accessibilityRole="button"
-              accessibilityLabel="Abrir mi resumen de música local"
-            >
-              <View style={[styles.channelManageIcon, { backgroundColor: `${accentColor}22` }]}>
-                <Ionicons name="stats-chart-outline" size={17} color={accentColor} />
-              </View>
-              <View style={styles.channelManageCopy}>
-                <Text style={styles.channelManageTitle}>Mi resumen</Text>
-                <Text style={styles.channelManageSubtitle}>Estadísticas de la música del dispositivo</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
-            </TouchableOpacity>
+            {Platform.OS !== 'web' ? (
+              <TouchableOpacity
+                style={styles.channelManageRow}
+                onPress={() => { setSummarySource('local'); closeAccountModal(); }}
+                accessibilityRole="button"
+                accessibilityLabel="Abrir mi resumen de música local"
+              >
+                <View style={[styles.channelManageIcon, { backgroundColor: `${accentColor}22` }]}>
+                  <Ionicons name="stats-chart-outline" size={17} color={accentColor} />
+                </View>
+                <View style={styles.channelManageCopy}>
+                  <Text style={styles.channelManageTitle}>Mi resumen</Text>
+                  <Text style={styles.channelManageSubtitle}>Estadísticas de la música del dispositivo</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+              </TouchableOpacity>
+            ) : null}
 
             <TouchableOpacity
               style={styles.channelManageRow}
@@ -463,7 +468,7 @@ export function AccountModal() {
                 </>
               ) : null}
 
-              <Text style={styles.fieldLabel}>Nombre en saludo</Text>
+              <Text style={styles.fieldLabel}>Cambiar nombre en la app</Text>
               <View style={styles.nameRow}>
                 <TextInput
                   style={[styles.input, { flex: 1, marginBottom: 0 }]}
@@ -658,6 +663,12 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.78)',
     justifyContent: 'flex-end',
   },
+  webBackdrop: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 20,
+  },
   sheet: {
     backgroundColor: COLORS.surface,
     borderTopLeftRadius: 26,
@@ -667,6 +678,13 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
     maxHeight: '90%',
     borderTopWidth: 1.5,
+  },
+  webSheet: {
+    width: '100%',
+    maxWidth: 760,
+    borderRadius: 26,
+    borderWidth: 1.5,
+    paddingHorizontal: 22,
   },
   header: {
     flexDirection: 'row',

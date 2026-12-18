@@ -28,6 +28,7 @@ import { DeviceEventEmitter, Platform } from 'react-native';
 import { EQUALIZER_PRESETS } from '../constants/equalizer';
 import {
   createListeningSessionId,
+  LISTENING_PLAY_THRESHOLD_MS,
   upsertListeningSession,
   type ListeningSessionRecord,
 } from '../services/listeningStats';
@@ -103,7 +104,7 @@ interface PlayerContextValue {
   importAudioFiles: () => Promise<number>;
   addDirectAudioUrl: (url: string, title?: string, artist?: string) => Promise<boolean>;
   deleteTrack: (track: Track) => Promise<void>;
-  prefetchTrackMetadata: (tracks: Track[]) => void;
+  prefetchTrackMetadata: (tracks: Track[]) => Promise<void>;
 
   // Playback
   currentTrack: Track | null;
@@ -189,6 +190,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     loop: 'none',
   });
   const status = useAudioPlaylistStatus(player);
+  const playbackStatusRef = useRef(status);
+  useEffect(() => {
+    playbackStatusRef.current = status;
+  }, [status]);
 
   const [deviceTracks, setDeviceTracks] = useState<Track[]>([]);
   const [importedTracks, setImportedTracks] = useState<Track[]>([]);
@@ -248,6 +253,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const sleepTimerModeRef = useRef<SleepTimerMode>(sleepTimerMode);
   const suppressSleepEndOnManualSkipRef = useRef(false);
   const localListeningSessionRef = useRef<ListeningSessionRecord | null>(null);
+  const localListeningPositionRef = useRef<{ trackId: string; seconds: number } | null>(null);
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
 
   useEffect(() => {
@@ -382,7 +388,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const prefetchTrackMetadata = useCallback(
     (tracksToWarm: Track[]) => {
-      void enrichTracksMetadata(tracksToWarm);
+      return enrichTracksMetadata(tracksToWarm);
     },
     [enrichTracksMetadata]
   );
@@ -398,48 +404,108 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  // Count only time while the local player reports active playback. Persist a
-  // checkpoint every second so a killed process does not lose the whole listen.
+  // Count media-time progress rather than wall time. This excludes pauses and
+  // buffering, while keeping a single listen session across tab changes/pauses.
   useEffect(() => {
     const track = currentTrack;
-    if (!track || !status.playing) {
+    if (!track) {
       const pending = localListeningSessionRef.current;
       localListeningSessionRef.current = null;
+      localListeningPositionRef.current = null;
       if (pending) void upsertListeningSession(pending);
       return;
     }
 
-    const now = Date.now();
-    const record: ListeningSessionRecord = {
-      id: createListeningSessionId('local'),
-      source: 'local',
-      trackId: track.id,
-      title: track.title,
-      artist: track.artist,
-      imageUri: track.artworkUri,
-      listenedMs: 0,
-      startedAt: now,
-      updatedAt: now,
-    };
-    localListeningSessionRef.current = record;
-    let lastCountedAt = now;
+    let record = localListeningSessionRef.current;
+    if (!record || record.trackId !== track.id) {
+      if (record) void upsertListeningSession(record);
+      const now = Date.now();
+      record = {
+        id: createListeningSessionId('local'),
+        source: 'local',
+        trackId: track.id,
+        title: track.title,
+        artist: track.artist,
+        imageUri: track.artworkUri,
+        listenedMs: 0,
+        startedAt: now,
+        updatedAt: now,
+      };
+      localListeningSessionRef.current = record;
+      localListeningPositionRef.current = null;
+    } else {
+      record.title = track.title;
+      record.artist = track.artist;
+      record.imageUri = track.artworkUri || record.imageUri;
+    }
+
     const timer = setInterval(() => {
-      if (localListeningSessionRef.current?.id !== record.id) return;
-      const tick = Date.now();
-      record.listenedMs += Math.min(1500, Math.max(0, tick - lastCountedAt));
-      record.updatedAt = tick;
-      lastCountedAt = tick;
-      void upsertListeningSession(record);
+      const active = localListeningSessionRef.current;
+      if (!active || active.trackId !== track.id) return;
+      const liveStatus = playbackStatusRef.current;
+      const position = liveStatus.currentTime;
+      const previous = localListeningPositionRef.current;
+      const now = Date.now();
+
+      // A completed short track can repeat without changing currentTrack.
+      // Start a fresh record when the player wraps back to the beginning.
+      if (
+        (active.completed || active.playCounted) &&
+        previous?.trackId === track.id &&
+        position + 2 < previous.seconds
+      ) {
+        const replay: ListeningSessionRecord = {
+          id: createListeningSessionId('local'),
+          source: 'local',
+          trackId: track.id,
+          title: track.title,
+          artist: track.artist,
+          imageUri: track.artworkUri,
+          listenedMs: 0,
+          durationMs: liveStatus.duration > 0 ? Math.round(liveStatus.duration * 1000) : undefined,
+          startedAt: now,
+          updatedAt: now,
+        };
+        localListeningSessionRef.current = replay;
+        localListeningPositionRef.current = { trackId: track.id, seconds: position };
+        void upsertListeningSession(replay);
+        return;
+      }
+
+      if (liveStatus.duration > 0) active.durationMs = Math.round(liveStatus.duration * 1000);
+      if (liveStatus.playing && !liveStatus.isBuffering && Number.isFinite(position)) {
+        if (previous?.trackId === track.id) {
+          const deltaSeconds = position - previous.seconds;
+          if (deltaSeconds > 0 && deltaSeconds <= 1.5) {
+            active.listenedMs += Math.round(deltaSeconds * 1000);
+          }
+        }
+        if (active.listenedMs >= LISTENING_PLAY_THRESHOLD_MS) active.playCounted = true;
+      }
+      localListeningPositionRef.current = { trackId: track.id, seconds: position };
+      active.updatedAt = now;
+      void upsertListeningSession(active);
     }, 1000);
 
     return () => {
       clearInterval(timer);
-      if (localListeningSessionRef.current?.id === record.id) {
-        localListeningSessionRef.current = null;
-        void upsertListeningSession(record);
-      }
+      if (localListeningSessionRef.current?.id === record.id) void upsertListeningSession(record);
     };
-  }, [currentTrack?.artworkUri, currentTrack?.artist, currentTrack?.id, currentTrack?.title, status.playing]);
+  }, [currentTrack?.artworkUri, currentTrack?.artist, currentTrack?.id, currentTrack?.title]);
+
+  useEffect(() => {
+    if (!status.didJustFinish || !currentTrack) return;
+    const session = localListeningSessionRef.current;
+    if (!session || session.trackId !== currentTrack.id || session.completed) return;
+    session.completed = true;
+    if (status.duration > 0) session.durationMs = Math.round(status.duration * 1000);
+    if (
+      session.durationMs && session.durationMs < LISTENING_PLAY_THRESHOLD_MS &&
+      session.listenedMs >= session.durationMs * 0.5
+    ) session.playCounted = true;
+    session.updatedAt = Date.now();
+    void upsertListeningSession(session);
+  }, [currentTrack?.id, status.didJustFinish, status.duration]);
 
   const syncLockScreenMetadata = useCallback(
     (track: Track, allowActivate: boolean) => {
