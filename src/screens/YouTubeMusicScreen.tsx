@@ -621,6 +621,9 @@ export function YouTubeMusicScreen({
   const webIntendedPlayingRef = useRef(false);
   const webHiddenResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webHiddenRetryCountRef = useRef(0);
+  const webDurationRef = useRef(0);
+  const webMediaIdRef = useRef<string | null>(null);
+  const webLastPositionSyncAtRef = useRef(0);
   const syncWebMediaSessionRef = useRef<(playing: boolean, media: ActivePlayerMedia | null) => void>(
     () => {}
   );
@@ -2077,6 +2080,11 @@ export function YouTubeMusicScreen({
         const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
         const mediaSession = nav?.mediaSession;
         if (mediaSession) {
+          if (media && media.id !== webMediaIdRef.current) {
+            webMediaIdRef.current = media.id;
+            webDurationRef.current = 0;
+            webLastPositionSyncAtRef.current = 0;
+          }
           if (media && typeof (window as any).MediaMetadata === 'function') {
             mediaSession.metadata = new (window as any).MediaMetadata({
               title: media.title || 'Jhyanx.mp3',
@@ -2099,6 +2107,29 @@ export function YouTubeMusicScreen({
     []
   );
 
+  const syncWebMediaPosition = useCallback(
+    (position: number, duration: number, playbackRate: number, force = false) => {
+      if (Platform.OS !== 'web' || typeof navigator === 'undefined') return;
+      const now = Date.now();
+      if (!force && now - webLastPositionSyncAtRef.current < 900) return;
+      const mediaSession = (navigator as any)?.mediaSession;
+      if (typeof mediaSession?.setPositionState !== 'function') return;
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      const safePos = Math.max(0, Math.min(Number.isFinite(position) ? position : 0, duration));
+      try {
+        mediaSession.setPositionState({
+          duration,
+          playbackRate: playbackRate > 0 ? playbackRate : 0,
+          position: safePos,
+        });
+        webLastPositionSyncAtRef.current = now;
+      } catch {
+        // Ignore browsers that reject setPositionState updates.
+      }
+    },
+    []
+  );
+
   const playNextYoutubeRef = useRef(playNextYoutube);
   playNextYoutubeRef.current = playNextYoutube;
   const playPrevYoutubeRef = useRef(playPrevYoutube);
@@ -2111,7 +2142,7 @@ export function YouTubeMusicScreen({
     }
     const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
     const mediaSession = nav?.mediaSession;
-    const setHandler = (action: string, handler: (() => void) | null) => {
+    const setHandler = (action: string, handler: ((details?: any) => void) | null) => {
       if (!mediaSession?.setActionHandler) return;
       try {
         mediaSession.setActionHandler(action, handler);
@@ -2125,17 +2156,29 @@ export function YouTubeMusicScreen({
       webHiddenRetryCountRef.current = 0;
       sendYouTubeCommand('playVideo');
       syncWebMediaSession(true, activeMediaRef.current);
+      syncWebMediaPosition(playbackPositionRef.current, webDurationRef.current, 1, true);
     });
     setHandler('pause', () => {
       webIntendedPlayingRef.current = false;
       sendYouTubeCommand('pauseVideo');
       syncWebMediaSession(false, activeMediaRef.current);
+      syncWebMediaPosition(playbackPositionRef.current, webDurationRef.current, 0, true);
     });
     setHandler('nexttrack', () => {
       void playNextYoutubeRef.current();
     });
     setHandler('previoustrack', () => {
       playPrevYoutubeRef.current();
+    });
+    setHandler('seekto', (details: any) => {
+      const target = Number(details?.seekTime);
+      if (!Number.isFinite(target) || target < 0) return;
+      playbackPositionRef.current = target;
+      webIframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'command', func: 'seekTo', args: [target, true] }),
+        '*'
+      );
+      syncWebMediaPosition(target, webDurationRef.current, ytPlayingRef.current ? 1 : 0, true);
     });
 
     const onVisibilityChange = () => {
@@ -2168,12 +2211,13 @@ export function YouTubeMusicScreen({
       setHandler('pause', null);
       setHandler('nexttrack', null);
       setHandler('previoustrack', null);
+      setHandler('seekto', null);
       if (webSilentAudioRef.current) {
         webSilentAudioRef.current.pause();
         webSilentAudioRef.current = null;
       }
     };
-  }, [sendYouTubeCommand, syncWebMediaSession]);
+  }, [sendYouTubeCommand, syncWebMediaPosition, syncWebMediaSession]);
   // END PROTECTED WEB BACKGROUND PLAYBACK
 
   useEffect(() => {
@@ -2219,6 +2263,7 @@ export function YouTubeMusicScreen({
           ytPlayingRef.current = true;
           syncBackgroundSessionPlayback(true);
           syncWebMediaSession(true, activeMediaRef.current);
+          syncWebMediaPosition(playbackPositionRef.current, webDurationRef.current, 1, true);
         }
         if (playerState === 2) {
           const pausedWhileHidden =
@@ -2255,21 +2300,31 @@ export function YouTubeMusicScreen({
           }
           syncBackgroundSessionPlayback(false);
           syncWebMediaSession(false, activeMediaRef.current);
+          syncWebMediaPosition(playbackPositionRef.current, webDurationRef.current, 0, true);
         }
         if (playerState === 0) {
-          if (!isEnded) {
+          const willAdvanceQueue = isEnded && ytQueueRef.current.length > 0;
+          if (!willAdvanceQueue) {
             webIntendedPlayingRef.current = false;
+            syncWebMediaSession(false, activeMediaRef.current);
           }
           setIsYoutubePlaying(false);
           ytPlayingRef.current = false;
           finalizeYouTubeListeningSession();
           syncBackgroundSessionPlayback(false);
-          syncWebMediaSession(false, activeMediaRef.current);
+        }
+        if (typeof d?.info?.duration === 'number' && Number.isFinite(d.info.duration) && d.info.duration > 0) {
+          webDurationRef.current = d.info.duration;
         }
         if (d?.event === 'infoDelivery' && typeof d.info?.currentTime === 'number') {
           playbackPositionRef.current = Math.max(0, d.info.currentTime);
           persistPlaybackRef.current();
           recordYouTubeListeningPosition(d.info.currentTime, Number(d.info.duration) || undefined);
+          syncWebMediaPosition(
+            playbackPositionRef.current,
+            webDurationRef.current,
+            ytPlayingRef.current ? 1 : 0
+          );
         }
         if (isEnded) {
           finalizeYouTubeListeningSession();
