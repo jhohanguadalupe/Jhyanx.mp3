@@ -2818,7 +2818,7 @@ export function YouTubeMusicScreen({
         style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, !compact && {
           paddingHorizontal: 16 * interfaceSizeScale,
-          paddingBottom: 28 * interfaceSizeScale,
+          paddingBottom: isDesktopWeb && activeMedia ? 6 : 28 * interfaceSizeScale,
         }, compact && styles.compactScrollContent]}
         showsVerticalScrollIndicator={false}
         scrollEventThrottle={100}
@@ -2936,7 +2936,7 @@ export function YouTubeMusicScreen({
                 },
               isDesktopWeb && !compact && {
                 padding: 0,
-                marginBottom: 18 * interfaceSizeScale,
+                marginBottom: 0,
                 borderRadius: 0,
                 borderWidth: 0,
                 backgroundColor: 'transparent',
@@ -4934,7 +4934,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     justifyContent: 'center',
     gap: 16,
-    marginBottom: 18,
+    marginBottom: 0,
   },
   desktopQueuePanel: {
     flexShrink: 0,
