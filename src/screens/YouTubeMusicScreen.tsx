@@ -616,6 +616,7 @@ export function YouTubeMusicScreen({
   const webAckRef = useRef(false);
   const artistRequestIdRef = useRef(0);
   const webRegisterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // PROTECTED WEB BACKGROUND PLAYBACK — DO NOT READ OR MODIFY
   const webSilentAudioRef = useRef<HTMLAudioElement | null>(null);
   const webIntendedPlayingRef = useRef(false);
   const webHiddenResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -623,6 +624,7 @@ export function YouTubeMusicScreen({
   const syncWebMediaSessionRef = useRef<(playing: boolean, media: ActivePlayerMedia | null) => void>(
     () => {}
   );
+  // END PROTECTED WEB BACKGROUND PLAYBACK
   const endedKeyRef = useRef<string | null>(null);
   const activeMediaRef = useRef<ActivePlayerMedia | null>(activeMedia);
   const isVisibleRef = useRef(isVisible);
@@ -2044,6 +2046,7 @@ export function YouTubeMusicScreen({
     }, 10000);
   }, []);
 
+  // PROTECTED WEB BACKGROUND PLAYBACK — DO NOT READ OR MODIFY
   const syncWebMediaSession = useCallback(
     (playing: boolean, media: ActivePlayerMedia | null) => {
       if (Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -2171,6 +2174,7 @@ export function YouTubeMusicScreen({
       }
     };
   }, [sendYouTubeCommand, syncWebMediaSession]);
+  // END PROTECTED WEB BACKGROUND PLAYBACK
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -2996,6 +3000,7 @@ export function YouTubeMusicScreen({
               ]}
             >
               {Platform.OS === 'web' ? (
+                // PROTECTED WEB BACKGROUND PLAYBACK — DO NOT READ OR MODIFY (keeps iframe mounted via wvFreeze)
                 React.createElement('iframe', {
                   ref: webIframeRef,
                   key: `${(wvFreeze?.media ?? activeMedia).id}-${wvFreeze?.nonce ?? playNonce}`,
