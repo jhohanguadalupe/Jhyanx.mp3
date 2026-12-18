@@ -3224,7 +3224,7 @@ export function YouTubeMusicScreen({
               (visibleChannelSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
             (mobileWebMusicMode === 'tastes' && activeFilter === 'home')
           ) ? (
-            <View style={[styles.desktopQueuePanel, { height: webVideoHeight + 132, width: Math.min(windowWidth * 0.32, 440) }]}>
+            <View style={[styles.desktopQueuePanel, { height: Math.max(300, webVideoHeight - 16), width: Math.min(windowWidth * 0.32, 440) }]}>
               {desktopMusicModeTabs}
               {!isArtistResultView && searchResults !== null ? (
                 <>
