@@ -2948,7 +2948,21 @@ export function YouTubeMusicScreen({
             ]}
           >
             {!isPhoneExperience || compact ? (
-            <View style={[styles.playerTop, { gap: 7 * interfaceSizeScale, marginBottom: 8 * interfaceSizeScale }]}>
+            <View
+              style={[
+                styles.playerTop,
+                { gap: 7 * interfaceSizeScale, marginBottom: 8 * interfaceSizeScale },
+                isDesktopWeb &&
+                  !compact && {
+                    backgroundColor: COLORS.bgElevated,
+                    borderWidth: 1,
+                    borderColor: 'rgba(255, 0, 51, 0.28)',
+                    borderRadius: 14,
+                    paddingHorizontal: 12 * interfaceSizeScale,
+                    paddingVertical: 8 * interfaceSizeScale,
+                  },
+              ]}
+            >
               {!isPhoneExperience || compact ? (
                 <View style={styles.playerMeta}>
                   <Text style={styles.playerTitle} numberOfLines={1}>
@@ -3228,7 +3242,7 @@ export function YouTubeMusicScreen({
               (visibleChannelSubscriptions.length > 0 || youtubeLoading || isArtistResultView)) ||
             (mobileWebMusicMode === 'tastes' && activeFilter === 'home')
           ) ? (
-            <View style={[styles.desktopQueuePanel, { height: Math.max(300, webVideoHeight + 52), width: Math.min(windowWidth * 0.32, 440) }]}>
+            <View style={[styles.desktopQueuePanel, { height: Math.max(300, webVideoHeight + 66), width: Math.min(windowWidth * 0.32, 440) }]}>
               {desktopMusicModeTabs}
               {!isArtistResultView && searchResults !== null ? (
                 <>
