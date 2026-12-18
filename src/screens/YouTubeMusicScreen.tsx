@@ -616,6 +616,10 @@ export function YouTubeMusicScreen({
   const webAckRef = useRef(false);
   const artistRequestIdRef = useRef(0);
   const webRegisterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const webSilentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const webIntendedPlayingRef = useRef(false);
+  const webHiddenResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const webHiddenRetryCountRef = useRef(0);
   const endedKeyRef = useRef<string | null>(null);
   const activeMediaRef = useRef<ActivePlayerMedia | null>(activeMedia);
   const isVisibleRef = useRef(isVisible);
@@ -1991,6 +1995,133 @@ export function YouTubeMusicScreen({
     }, 10000);
   }, []);
 
+  const syncWebMediaSession = useCallback(
+    (playing: boolean, media: ActivePlayerMedia | null) => {
+      if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+      try {
+        if (!webSilentAudioRef.current) {
+          const rawAsset = YOUTUBE_BACKGROUND_SILENCE as any;
+          const silenceSrc =
+            typeof rawAsset === 'string'
+              ? rawAsset
+              : rawAsset?.uri || rawAsset?.default || '';
+          if (silenceSrc && typeof window.Audio === 'function') {
+            const audio = new window.Audio(silenceSrc);
+            audio.loop = true;
+            audio.volume = 0.01;
+            audio.preload = 'auto';
+            webSilentAudioRef.current = audio;
+          }
+        }
+        const audio = webSilentAudioRef.current;
+        if (audio) {
+          if (playing) {
+            void audio.play().catch(() => {});
+          } else {
+            audio.pause();
+          }
+        }
+
+        const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+        const mediaSession = nav?.mediaSession;
+        if (mediaSession) {
+          if (media && typeof (window as any).MediaMetadata === 'function') {
+            mediaSession.metadata = new (window as any).MediaMetadata({
+              title: media.title || 'Jhyanx.mp3',
+              artist: media.subtitle || 'YouTube',
+              artwork: [
+                {
+                  src: `https://i.ytimg.com/vi/${media.id}/hqdefault.jpg`,
+                  sizes: '480x360',
+                  type: 'image/jpeg',
+                },
+              ],
+            });
+          }
+          mediaSession.playbackState = playing ? 'playing' : 'paused';
+        }
+      } catch {
+        // Ignore unsupported browser mediaSession / audio errors.
+      }
+    },
+    []
+  );
+
+  const playNextYoutubeRef = useRef(playNextYoutube);
+  playNextYoutubeRef.current = playNextYoutube;
+  const playPrevYoutubeRef = useRef(playPrevYoutube);
+  playPrevYoutubeRef.current = playPrevYoutube;
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    const mediaSession = nav?.mediaSession;
+    const setHandler = (action: string, handler: (() => void) | null) => {
+      if (!mediaSession?.setActionHandler) return;
+      try {
+        mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Ignore unsupported mediaSession action handlers.
+      }
+    };
+
+    setHandler('play', () => {
+      webIntendedPlayingRef.current = true;
+      webHiddenRetryCountRef.current = 0;
+      sendYouTubeCommand('playVideo');
+      syncWebMediaSession(true, activeMediaRef.current);
+    });
+    setHandler('pause', () => {
+      webIntendedPlayingRef.current = false;
+      sendYouTubeCommand('pauseVideo');
+      syncWebMediaSession(false, activeMediaRef.current);
+    });
+    setHandler('nexttrack', () => {
+      void playNextYoutubeRef.current();
+    });
+    setHandler('previoustrack', () => {
+      playPrevYoutubeRef.current();
+    });
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (webIntendedPlayingRef.current) {
+          webHiddenRetryCountRef.current = 0;
+          syncWebMediaSession(true, activeMediaRef.current);
+        }
+        return;
+      }
+      if (webHiddenResumeTimerRef.current) {
+        clearTimeout(webHiddenResumeTimerRef.current);
+        webHiddenResumeTimerRef.current = null;
+      }
+      webHiddenRetryCountRef.current = 0;
+      if (webIntendedPlayingRef.current && !ytPlayingRef.current) {
+        sendYouTubeCommand('playVideo');
+        syncWebMediaSession(true, activeMediaRef.current);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (webHiddenResumeTimerRef.current) {
+        clearTimeout(webHiddenResumeTimerRef.current);
+        webHiddenResumeTimerRef.current = null;
+      }
+      setHandler('play', null);
+      setHandler('pause', null);
+      setHandler('nexttrack', null);
+      setHandler('previoustrack', null);
+      if (webSilentAudioRef.current) {
+        webSilentAudioRef.current.pause();
+        webSilentAudioRef.current = null;
+      }
+    };
+  }, [sendYouTubeCommand, syncWebMediaSession]);
+
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onWindowMessage = (ev: MessageEvent) => {
@@ -2027,12 +2158,36 @@ export function YouTubeMusicScreen({
               ? d.info.playerState
               : null;
         if (playerState === 1) {
+          webIntendedPlayingRef.current = true;
+          webHiddenRetryCountRef.current = 0;
           setIsYoutubePlaying(true);
           setHasStartedPlayback(true);
           ytPlayingRef.current = true;
           syncBackgroundSessionPlayback(true);
+          syncWebMediaSession(true, activeMediaRef.current);
         }
         if (playerState === 2) {
+          const pausedWhileHidden =
+            typeof document !== 'undefined' &&
+            document.hidden &&
+            webIntendedPlayingRef.current;
+          if (pausedWhileHidden && webHiddenRetryCountRef.current < 2) {
+            webHiddenRetryCountRef.current += 1;
+            if (webHiddenResumeTimerRef.current) {
+              clearTimeout(webHiddenResumeTimerRef.current);
+            }
+            webHiddenResumeTimerRef.current = setTimeout(() => {
+              webHiddenResumeTimerRef.current = null;
+              if (webIntendedPlayingRef.current) {
+                sendYouTubeCommand('playVideo');
+                syncWebMediaSession(true, activeMediaRef.current);
+              }
+            }, 150);
+            return;
+          }
+          if (!pausedWhileHidden) {
+            webIntendedPlayingRef.current = false;
+          }
           setIsYoutubePlaying(false);
           ytPlayingRef.current = false;
           if (activeMediaRef.current) {
@@ -2045,12 +2200,17 @@ export function YouTubeMusicScreen({
             void upsertListeningSession(youtubeListeningSessionRef.current, googleProfile?.id || 'guest');
           }
           syncBackgroundSessionPlayback(false);
+          syncWebMediaSession(false, activeMediaRef.current);
         }
         if (playerState === 0) {
+          if (!isEnded) {
+            webIntendedPlayingRef.current = false;
+          }
           setIsYoutubePlaying(false);
           ytPlayingRef.current = false;
           finalizeYouTubeListeningSession();
           syncBackgroundSessionPlayback(false);
+          syncWebMediaSession(false, activeMediaRef.current);
         }
         if (d?.event === 'infoDelivery' && typeof d.info?.currentTime === 'number') {
           playbackPositionRef.current = Math.max(0, d.info.currentTime);
@@ -2739,11 +2899,13 @@ export function YouTubeMusicScreen({
                   style={styles.compactControlBtn}
                   onPress={() => {
                     const command = isYoutubePlaying ? 'pauseVideo' : 'playVideo';
-                    sendYouTubeCommand(command);
                     const nextPlaying = !isYoutubePlaying;
+                    webIntendedPlayingRef.current = nextPlaying;
+                    sendYouTubeCommand(command);
                     setIsYoutubePlaying(nextPlaying);
                     ytPlayingRef.current = nextPlaying;
                     syncBackgroundSessionPlayback(nextPlaying);
+                    syncWebMediaSession(nextPlaying, activeMediaRef.current);
                   }}
                 >
                   <Ionicons
