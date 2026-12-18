@@ -620,6 +620,9 @@ export function YouTubeMusicScreen({
   const webIntendedPlayingRef = useRef(false);
   const webHiddenResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webHiddenRetryCountRef = useRef(0);
+  const syncWebMediaSessionRef = useRef<(playing: boolean, media: ActivePlayerMedia | null) => void>(
+    () => {}
+  );
   const endedKeyRef = useRef<string | null>(null);
   const activeMediaRef = useRef<ActivePlayerMedia | null>(activeMedia);
   const isVisibleRef = useRef(isVisible);
@@ -1002,10 +1005,14 @@ export function YouTubeMusicScreen({
     if (tabPauseTimerRef.current) clearTimeout(tabPauseTimerRef.current);
   }, []);
 
-  // Android only: loads another video inside the already-running player so the
-  // next song can start while the screen is off (no WebView reload needed).
+  // Loads another video inside the already-running player so the next song
+  // can start in the background without remounting the WebView or web iframe.
   const sendYouTubeLoadVideo = useCallback((videoId: string) => {
     const payload = JSON.stringify({ event: 'command', func: 'loadVideoById', args: [videoId] });
+    if (Platform.OS === 'web') {
+      webIframeRef.current?.contentWindow?.postMessage(payload, '*');
+      return;
+    }
     nativeWebViewRef.current?.injectJavaScript(
       `(() => { const f = document.getElementById('ytplayer'); if (f && f.contentWindow) f.contentWindow.postMessage(${JSON.stringify(payload)}, '*'); })(); true;`
     );
@@ -1676,30 +1683,41 @@ export function YouTubeMusicScreen({
       if (freshMix.length > 0) {
         const nextQueue = videosToMediaQueue(freshMix);
         const firstNew = { ...nextQueue[0], autoPlay: true };
+        const isWebReusableIframe =
+          Platform.OS === 'web' &&
+          webAckRef.current &&
+          Boolean(webIframeRef.current?.contentWindow);
         const isBackgroundPlayback =
           Platform.OS === 'android' &&
           backgroundPlaybackRef.current &&
           (nativeOwnsRef.current || AppState.currentState !== 'active');
         pauseForExternalPlayback();
         endedKeyRef.current = null;
-        webAckRef.current = false;
+        if (!isWebReusableIframe) {
+          webAckRef.current = false;
+        }
         setYtQueue(nextQueue);
         setYtQueueIndex(0);
         setYtQueueSource('mix');
         setActiveMedia(firstNew);
         setHasStartedPlayback(true);
-        if (isBackgroundPlayback) {
+        const firstVideoId = extractEmbedVideoId(firstNew.embedUrl);
+        if ((isBackgroundPlayback || isWebReusableIframe) && firstVideoId) {
           const current = activeMediaRef.current;
-          lastBgAdvanceRef.current = Date.now();
-          advancedInBackgroundRef.current = true;
+          if (isBackgroundPlayback) {
+            lastBgAdvanceRef.current = Date.now();
+            advancedInBackgroundRef.current = true;
+          } else {
+            webIntendedPlayingRef.current = true;
+            syncWebMediaSessionRef.current(true, firstNew);
+          }
           setWvFreeze((prev) =>
             prev ?? (current ? { media: current, nonce: playNonceRef.current } : null)
           );
-          const firstVideoId = extractEmbedVideoId(firstNew.embedUrl);
-          if (firstVideoId) {
-            if (!nativeOwnsRef.current) await startBackgroundSessionRef.current(firstNew);
-            sendYouTubeLoadVideo(firstVideoId);
+          if (isBackgroundPlayback && !nativeOwnsRef.current) {
+            await startBackgroundSessionRef.current(firstNew);
           }
+          sendYouTubeLoadVideo(firstVideoId);
         } else {
           setIsYoutubePlaying(false);
           setPlayNonce((n) => n + 1);
@@ -1712,26 +1730,36 @@ export function YouTubeMusicScreen({
     const nextItem = { ...q[nextIdx], autoPlay: true };
 
     // Keep the official embed mounted while background playback advances.
-    const bgVideoId =
+    const nextVideoId = extractEmbedVideoId(nextItem.embedUrl);
+    const isAndroidBackground =
       Platform.OS === 'android' &&
       backgroundPlaybackRef.current &&
-      (nativeOwnsRef.current || AppState.currentState !== 'active')
-        ? extractEmbedVideoId(nextItem.embedUrl)
-        : null;
-    if (bgVideoId) {
+      (nativeOwnsRef.current || AppState.currentState !== 'active');
+    const isWebReusableIframe =
+      Platform.OS === 'web' &&
+      webAckRef.current &&
+      Boolean(webIframeRef.current?.contentWindow);
+    if ((isAndroidBackground || isWebReusableIframe) && nextVideoId) {
       const current = activeMediaRef.current;
       pauseForExternalPlayback();
       endedKeyRef.current = null;
-      lastBgAdvanceRef.current = Date.now();
-      advancedInBackgroundRef.current = true;
+      if (isAndroidBackground) {
+        lastBgAdvanceRef.current = Date.now();
+        advancedInBackgroundRef.current = true;
+      } else {
+        webIntendedPlayingRef.current = true;
+        syncWebMediaSessionRef.current(true, nextItem);
+      }
       setWvFreeze((prev) =>
         prev ?? (current ? { media: current, nonce: playNonceRef.current } : null)
       );
       setYtQueueIndex(nextIdx);
       setActiveMedia(nextItem);
       setHasStartedPlayback(true);
-      if (!nativeOwnsRef.current) await startBackgroundSessionRef.current(nextItem);
-      sendYouTubeLoadVideo(bgVideoId);
+      if (isAndroidBackground && !nativeOwnsRef.current) {
+        await startBackgroundSessionRef.current(nextItem);
+      }
+      sendYouTubeLoadVideo(nextVideoId);
       if (nextItem.subtitle && nextItem.subtitle !== 'Enlace guardado') {
         recordYouTubeSeed(nextItem.subtitle);
       }
@@ -1757,6 +1785,27 @@ export function YouTubeMusicScreen({
     if (q.length === 0) return;
     const prevIdx = (idx - 1 + q.length) % q.length;
     const prevItem = { ...q[prevIdx], autoPlay: true };
+    const prevVideoId = extractEmbedVideoId(prevItem.embedUrl);
+    const isWebReusableIframe =
+      Platform.OS === 'web' &&
+      webAckRef.current &&
+      Boolean(webIframeRef.current?.contentWindow);
+    if (isWebReusableIframe && prevVideoId) {
+      const current = activeMediaRef.current;
+      stopNativeAudioRef.current();
+      pauseForExternalPlayback();
+      endedKeyRef.current = null;
+      webIntendedPlayingRef.current = true;
+      syncWebMediaSessionRef.current(true, prevItem);
+      setWvFreeze((prev) =>
+        prev ?? (current ? { media: current, nonce: playNonceRef.current } : null)
+      );
+      setYtQueueIndex(prevIdx);
+      setActiveMedia(prevItem);
+      setHasStartedPlayback(true);
+      sendYouTubeLoadVideo(prevVideoId);
+      return;
+    }
     stopNativeAudioRef.current();
     pauseForExternalPlayback();
     endedKeyRef.current = null;
@@ -1766,7 +1815,7 @@ export function YouTubeMusicScreen({
     setHasStartedPlayback(true);
     setIsYoutubePlaying(false);
     setPlayNonce((n) => n + 1);
-  }, [pauseForExternalPlayback]);
+  }, [pauseForExternalPlayback, sendYouTubeLoadVideo]);
 
   useEffect(() => {
     if (!canBackgroundPlay) return;
@@ -2051,6 +2100,7 @@ export function YouTubeMusicScreen({
   playNextYoutubeRef.current = playNextYoutube;
   const playPrevYoutubeRef = useRef(playPrevYoutube);
   playPrevYoutubeRef.current = playPrevYoutube;
+  syncWebMediaSessionRef.current = syncWebMediaSession;
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
@@ -2948,14 +2998,14 @@ export function YouTubeMusicScreen({
               {Platform.OS === 'web' ? (
                 React.createElement('iframe', {
                   ref: webIframeRef,
-                  key: `${activeMedia.id}-${playNonce}`,
+                  key: `${(wvFreeze?.media ?? activeMedia).id}-${wvFreeze?.nonce ?? playNonce}`,
                   src: buildPlayableEmbedUrl(
-                    activeMedia.embedUrl,
-                    Boolean(activeMedia.autoPlay),
+                    (wvFreeze?.media ?? activeMedia).embedUrl,
+                    Boolean((wvFreeze?.media ?? activeMedia).autoPlay),
                     typeof window !== 'undefined'
                       ? window.location.origin
                       : 'http://localhost:8081',
-                    activeMedia.startAtSeconds ?? 0
+                    (wvFreeze?.media ?? activeMedia).startAtSeconds ?? 0
                   ),
                   onLoad: registerWebIframeWidget,
                   style: { width: '100%', height: '100%', border: 'none' },
