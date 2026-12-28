@@ -755,6 +755,7 @@ export function YouTubeMusicScreen({
   const nativeHiddenRetryRef = useRef(0);
   const nativeLastTimelineSyncRef = useRef(0);
   const endedKeyRef = useRef<string | null>(null);
+  const webPlaybackAwaitingStartRef = useRef(false);
   const activeMediaRef = useRef<ActivePlayerMedia | null>(activeMedia);
   const isVisibleRef = useRef(isVisible);
   const pausedForTabVideoIdRef = useRef<string | null>(null);
@@ -980,6 +981,15 @@ export function YouTubeMusicScreen({
     autoPlayNextRef.current = autoPlayNext;
     playNonceRef.current = playNonce;
   }, [activeMedia, autoPlayNext, playNonce, ytQueue, ytQueueIndex, ytQueueSource]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      // A reused iframe can emit a late ENDED event from the previous song
+      // while the newly selected video is still loading. Ignore those events
+      // until the current media reports that playback has actually started.
+      webPlaybackAwaitingStartRef.current = Boolean(activeMedia?.id);
+    }
+  }, [activeMedia?.id, playNonce]);
 
   const persistActiveYouTubePlayback = useCallback((force = false) => {
     const media = activeMediaRef.current;
@@ -2862,6 +2872,7 @@ export function YouTubeMusicScreen({
               ? d.info.playerState
               : null;
         if (playerState === 1) {
+          webPlaybackAwaitingStartRef.current = false;
           webIntendedPlayingRef.current = true;
           webHiddenRetryCountRef.current = 0;
           setIsYoutubePlaying(true);
@@ -2908,7 +2919,8 @@ export function YouTubeMusicScreen({
           syncWebMediaSession(false, activeMediaRef.current);
           syncWebMediaPosition(playbackPositionRef.current, webDurationRef.current, 0, true);
         }
-        if (playerState === 0) {
+        const endedDuringLoad = playerState === 0 && webPlaybackAwaitingStartRef.current;
+        if (playerState === 0 && !endedDuringLoad) {
           const willAdvanceQueue = isEnded && ytQueueRef.current.length > 0;
           if (!willAdvanceQueue) {
             webIntendedPlayingRef.current = false;
@@ -2932,7 +2944,7 @@ export function YouTubeMusicScreen({
             ytPlayingRef.current ? 1 : 0
           );
         }
-        if (isEnded) {
+        if (isEnded && !endedDuringLoad) {
           finalizeYouTubeListeningSession();
           handleVideoEndedRef.current();
         }
