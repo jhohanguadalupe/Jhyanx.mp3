@@ -120,6 +120,42 @@ type ArtistSortOrder = 'popular' | 'newest' | 'oldest';
 type MobileWebMusicMode = 'tastes' | 'artistMix' | 'individual' | 'search';
 type TvYouTubeListKey = 'search' | 'playlist' | 'playlists' | 'channels' | 'mix' | 'likes' | 'saved';
 
+const YOUTUBE_WEB_VIEW_STORAGE_KEY = '@jhyanx/youtube/web_view_v1';
+
+interface PersistedYouTubeWebView {
+  filter: YtMoodFilter;
+  mode: Exclude<MobileWebMusicMode, 'search'>;
+  selectedPlaylistId: string | null;
+}
+
+function readPersistedYouTubeWebView(): PersistedYouTubeWebView {
+  const fallback: PersistedYouTubeWebView = {
+    filter: 'home',
+    mode: 'tastes',
+    selectedPlaylistId: null,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(YOUTUBE_WEB_VIEW_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
+    const saved = parsed as Record<string, unknown>;
+    const filter: YtMoodFilter =
+      saved.filter === 'likes' || saved.filter === 'playlists' || saved.filter === 'channels' || saved.filter === 'saved'
+        ? saved.filter
+        : 'home';
+    const mode: PersistedYouTubeWebView['mode'] =
+      saved.mode === 'artistMix' || saved.mode === 'individual' ? saved.mode : 'tastes';
+    return {
+      filter,
+      mode,
+      selectedPlaylistId: typeof saved.selectedPlaylistId === 'string' ? saved.selectedPlaylistId : null,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 const TV_YOUTUBE_BATCH_SIZE = 12;
 
 interface ActivePlayerMedia {
@@ -377,6 +413,7 @@ export function YouTubeMusicScreen({
   const isMobileWeb = Platform.OS === 'web' && windowWidth < 1000 && !isTvEdition;
   const isAppPhone = Platform.OS !== 'web' && !isTvEdition;
   const isPhoneExperience = isMobileWeb || isAppPhone;
+  const [initialWebViewState] = useState(readPersistedYouTubeWebView);
 
   const {
     accentColor,
@@ -427,7 +464,9 @@ export function YouTubeMusicScreen({
   const [pendingPlaylistRestore, setPendingPlaylistRestore] = useState<{
     storageKey: string;
     id: string;
-  } | null>(null);
+  } | null>(() => initialWebViewState.selectedPlaylistId
+    ? { storageKey: YOUTUBE_WEB_VIEW_STORAGE_KEY, id: initialWebViewState.selectedPlaylistId }
+    : null);
   const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
   const [isPlaylistSectionExpanded, setIsPlaylistSectionExpanded] = useState(true);
   const [isArtistMixPickerOpen, setIsArtistMixPickerOpen] = useState(false);
@@ -494,7 +533,7 @@ export function YouTubeMusicScreen({
   );
   const [artistMixLoading, setArtistMixLoading] = useState(false);
   const [artistMixError, setArtistMixError] = useState<string | null>(null);
-  const [mobileWebMusicMode, setMobileWebMusicMode] = useState<MobileWebMusicMode>('tastes');
+  const [mobileWebMusicMode, setMobileWebMusicMode] = useState<MobileWebMusicMode>(initialWebViewState.mode);
   const [searchResults, setSearchResults] = useState<YouTubeVideoItem[] | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const searchResultsSectionRef = useRef<any>(null);
@@ -512,7 +551,7 @@ export function YouTubeMusicScreen({
   const [isMobileWebFullscreen, setIsMobileWebFullscreen] = useState(false);
   const [busyInner, setBusyInner] = useState(false);
 
-  const [activeFilter, setActiveFilter] = useState<YtMoodFilter>('home');
+  const [activeFilter, setActiveFilter] = useState<YtMoodFilter>(initialWebViewState.filter);
   const [channelContextMenu, setChannelContextMenu] = useState<YouTubeSubscriptionItem | null>(null);
   const hiddenChannelIds = hiddenYouTubeChannelIds;
   const subscribedChannels = useMemo(() => {
@@ -924,24 +963,26 @@ export function YouTubeMusicScreen({
               selectedPlaylistId?: unknown;
               individualArtist?: unknown;
             };
-            if (saved.mode === 'tastes' || saved.mode === 'artistMix' || saved.mode === 'individual') {
+            if (Platform.OS !== 'web' && (saved.mode === 'tastes' || saved.mode === 'artistMix' || saved.mode === 'individual')) {
               setMobileWebMusicMode(saved.mode);
               if (saved.mode === 'artistMix') {
                 setIsArtistMixPickerOpen(false);
               }
             }
-            if (
+            if (Platform.OS !== 'web' && (
               saved.filter === 'home' ||
               saved.filter === 'likes' ||
               saved.filter === 'playlists' ||
               saved.filter === 'channels' ||
               saved.filter === 'saved'
-            ) {
+            )) {
               setActiveFilter(saved.filter);
             }
-            restoredPlaylistId =
-              typeof saved.selectedPlaylistId === 'string' ? saved.selectedPlaylistId : null;
-            if (restoredPlaylistId) setActiveFilter('playlists');
+            if (Platform.OS !== 'web') {
+              restoredPlaylistId =
+                typeof saved.selectedPlaylistId === 'string' ? saved.selectedPlaylistId : null;
+              if (restoredPlaylistId) setActiveFilter('playlists');
+            }
             if (saved.individualArtist && typeof saved.individualArtist === 'object') {
               const artist = saved.individualArtist as Partial<YouTubeSubscriptionItem>;
               if (typeof artist.id === 'string' && typeof artist.title === 'string') {
@@ -956,20 +997,23 @@ export function YouTubeMusicScreen({
         } catch {
           // Ignore malformed mode cache.
         }
-        setPendingPlaylistRestore(
-          restoredPlaylistId ? { storageKey: activeModeStorageKey, id: restoredPlaylistId } : null
-        );
+        if (Platform.OS !== 'web') {
+          setPendingPlaylistRestore(
+            restoredPlaylistId ? { storageKey: activeModeStorageKey, id: restoredPlaylistId } : null
+          );
+        }
         setActiveModeReadyKey(activeModeStorageKey);
       })
       .catch(() => {
         if (!active) return;
-        setPendingPlaylistRestore(null);
+        if (Platform.OS !== 'web') setPendingPlaylistRestore(null);
         setActiveModeReadyKey(activeModeStorageKey);
       });
     return () => { active = false; };
   }, [activeModeStorageKey]);
 
   useEffect(() => {
+    if (Platform.OS === 'web') return;
     if (activeModeReadyKey !== activeModeStorageKey) return;
     if (pendingPlaylistRestore?.storageKey === activeModeStorageKey && !selectedPlaylist) return;
     AsyncStorage.setItem(
@@ -982,6 +1026,23 @@ export function YouTubeMusicScreen({
       })
     ).catch(() => {});
   }, [activeFilter, activeModeReadyKey, activeModeStorageKey, mobileWebMusicMode, pendingPlaylistRestore, selectedPlaylist?.id]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    if (pendingPlaylistRestore?.storageKey === YOUTUBE_WEB_VIEW_STORAGE_KEY && !selectedPlaylist) return;
+    try {
+      window.localStorage.setItem(
+        YOUTUBE_WEB_VIEW_STORAGE_KEY,
+        JSON.stringify({
+          filter: activeFilter,
+          mode: mobileWebMusicMode === 'search' ? 'tastes' : mobileWebMusicMode,
+          selectedPlaylistId: selectedPlaylist?.id ?? null,
+        } satisfies PersistedYouTubeWebView)
+      );
+    } catch {
+      // Keep the current in-memory view if browser storage is unavailable.
+    }
+  }, [activeFilter, mobileWebMusicMode, pendingPlaylistRestore, selectedPlaylist?.id]);
 
   useEffect(() => {
     let active = true;
@@ -1796,6 +1857,36 @@ export function YouTubeMusicScreen({
       {renderMoreYoutubeItems('channels', visibleChannelSubscriptions.length, visibleSubscriptions.length)}
     </View>
   ) : null;
+
+  const playlistFollowedArtistsSection =
+    Platform.OS === 'web' && isDesktopWeb && !isTvEdition && selectedPlaylist && visibleSubscriptions.length > 0 ? (
+      <View style={[styles.section, { marginTop: 18 * interfaceSizeScale, marginBottom: 14 * interfaceSizeScale }]}>
+        <View style={[styles.channelSectionHeader, { marginBottom: 10 * interfaceSizeScale }]}>
+          <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>Artistas que sigues</Text>
+        </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.carouselRow, { gap: 12 * interfaceSizeScale }]}
+        >
+          {visibleSubscriptions.map((sub) => (
+            <TouchableOpacity
+              key={`playlist-following-${sub.id}`}
+              style={[styles.channelCard, { width: 90 * interfaceSizeScale }]}
+              onPress={() => void handleArtistPress(sub)}
+              {...({ onContextMenu: (event: any) => handleChannelContextMenu(event, sub) } as any)}
+            >
+              {sub.thumbnailUrl ? (
+                <Image source={{ uri: sub.thumbnailUrl }} style={[styles.channelAvatar, { width: 72 * interfaceSizeScale, height: 72 * interfaceSizeScale, borderRadius: 36 * interfaceSizeScale, marginBottom: 6 * interfaceSizeScale }]} />
+              ) : (
+                <View style={[styles.channelAvatar, styles.thumbFallback, { width: 72 * interfaceSizeScale, height: 72 * interfaceSizeScale, borderRadius: 36 * interfaceSizeScale, marginBottom: 6 * interfaceSizeScale }]}><Ionicons name="person" size={24 * interfaceSizeScale} color="#FFF" /></View>
+              )}
+              <Text style={styles.channelName} numberOfLines={2}>{sub.title}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+    ) : null;
 
   const playFromQueue = useCallback(
     (
@@ -3213,6 +3304,7 @@ export function YouTubeMusicScreen({
 
   const handleOpenPlaylist = useCallback(async (pl: YouTubePlaylistItem) => {
     setPendingPlaylistRestore(null);
+    setActiveFilter('playlists');
     artistRequestIdRef.current += 1;
     setIsLoadingMoreArtistSongs(false);
     setPlaylistSortMode('modified');
@@ -3238,7 +3330,8 @@ export function YouTubeMusicScreen({
   useEffect(() => {
     if (
       !pendingPlaylistRestore ||
-      pendingPlaylistRestore.storageKey !== activeModeStorageKey ||
+      (pendingPlaylistRestore.storageKey !== activeModeStorageKey &&
+        !(Platform.OS === 'web' && pendingPlaylistRestore.storageKey === YOUTUBE_WEB_VIEW_STORAGE_KEY)) ||
       youtubeLoading ||
       !googleAccessToken
     ) return;
@@ -5921,6 +6014,7 @@ export function YouTubeMusicScreen({
           </>
         )}
         </> : null}
+        {playlistFollowedArtistsSection}
       </ScrollView>
       {Platform.OS === 'web' && isPhoneExperience && !compact && activeMedia && !isMobileWebFullscreen ? (
         <TouchableOpacity

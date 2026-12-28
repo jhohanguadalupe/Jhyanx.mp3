@@ -114,24 +114,32 @@ async function filterShortYouTubeVideos(
 ): Promise<YouTubeVideoItem[]> {
   if (candidates.length === 0) return [];
   const details = new Map<string, { title: string; description: string; thumbnails: any; durationSeconds: number }>();
+  const detailBatches: YouTubeVideoItem[][] = [];
   for (let offset = 0; offset < candidates.length; offset += 50) {
-    const ids = candidates.slice(offset, offset + 50).map((candidate) => candidate.id);
-    try {
-      const response = await fetchJsonWithAuth(
-        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(ids.join(','))}`,
-        accessToken
-      );
-      for (const item of response.items || []) {
-        details.set(item.id, {
-          title: item.snippet?.title || '',
-          description: item.snippet?.description || '',
-          thumbnails: item.snippet?.thumbnails,
-          durationSeconds: parseIsoDurationSeconds(item.contentDetails?.duration),
-        });
+    detailBatches.push(candidates.slice(offset, offset + 50));
+  }
+  // YouTube accepts up to 50 IDs per request. Run only three batches at a time
+  // so longer playlists enrich metadata sooner without flooding the API.
+  for (let batchOffset = 0; batchOffset < detailBatches.length; batchOffset += 3) {
+    await Promise.all(detailBatches.slice(batchOffset, batchOffset + 3).map(async (batch) => {
+      const ids = batch.map((candidate) => candidate.id);
+      try {
+        const response = await fetchJsonWithAuth(
+          `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(ids.join(','))}`,
+          accessToken
+        );
+        for (const item of response.items || []) {
+          details.set(item.id, {
+            title: item.snippet?.title || '',
+            description: item.snippet?.description || '',
+            thumbnails: item.snippet?.thumbnails,
+            durationSeconds: parseIsoDurationSeconds(item.contentDetails?.duration),
+          });
+        }
+      } catch {
+        // Keep known non-Short results if YouTube temporarily rejects enrichment.
       }
-    } catch {
-      // Keep known non-Short results if YouTube temporarily rejects enrichment.
-    }
+    }));
   }
   const mapped = candidates.map((candidate) => {
     const metadata = details.get(candidate.id);
