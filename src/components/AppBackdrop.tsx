@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Dimensions, Platform, StyleSheet, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
+import { IS_TV_EDITION } from '../config/tvMode';
 
 const GRID_STEP = 38;
 
@@ -30,6 +31,7 @@ const NativeGridOverlay = React.memo(function NativeGridOverlay() {
 
 export function AppBackdrop() {
   const { accentColor, secondaryAccentColor } = useAuth();
+  const skipNativeGrid = IS_TV_EDITION || Platform.isTV;
 
   return (
     <View style={styles.root} pointerEvents="none">
@@ -47,23 +49,36 @@ export function AppBackdrop() {
             ]
           }
         />
-      ) : (
+      ) : skipNativeGrid ? null : (
         <NativeGridOverlay />
       )}
 
       {/* Soft dual-tone gradient gliding gently across the grid without glare */}
-      <LinearGradient
-        colors={[
-          `${accentColor}16`,
-          `${secondaryAccentColor}0C`,
-          'rgba(6, 7, 11, 0.36)',
-          'rgba(6, 7, 11, 0.92)',
-        ]}
-        locations={[0, 0.35, 0.7, 1]}
-        start={{ x: 0.15, y: 0 }}
-        end={{ x: 0.85, y: 1 }}
-        style={styles.ambientOverlay}
-      />
+      {Platform.OS === 'web' ? (
+        <View
+          style={
+            [
+              styles.ambientOverlay,
+              {
+                backgroundImage: `linear-gradient(155deg, ${accentColor}2C 0%, ${secondaryAccentColor}1A 35%, rgba(6, 7, 11, 0.36) 70%, rgba(6, 7, 11, 0.92) 100%)`,
+              } as any,
+            ]
+          }
+        />
+      ) : skipNativeGrid ? null : (
+        <LinearGradient
+          colors={[
+            `${accentColor}16`,
+            `${secondaryAccentColor}0C`,
+            'rgba(6, 7, 11, 0.36)',
+            'rgba(6, 7, 11, 0.92)',
+          ]}
+          locations={[0, 0.35, 0.7, 1]}
+          start={{ x: 0.15, y: 0 }}
+          end={{ x: 0.85, y: 1 }}
+          style={styles.ambientOverlay}
+        />
+      )}
     </View>
   );
 }

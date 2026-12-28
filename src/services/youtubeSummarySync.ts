@@ -1,7 +1,8 @@
-import type { ListeningSessionRecord } from './listeningStats';
+import type { ListeningSessionRecord, ListeningSource } from './listeningStats';
 import { mergeListeningSessions } from './listeningStats';
 
-const SUMMARY_FILE_NAME = 'jhyanx_youtube_listening_summary_v1.json';
+const YOUTUBE_SUMMARY_FILE_NAME = 'jhyanx_youtube_listening_summary_v1.json';
+const LOCAL_SUMMARY_FILE_NAME = 'jhyanx_local_listening_summary_v1.json';
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
 
@@ -28,9 +29,11 @@ async function driveRequest<T>(url: string, accessToken: string, init?: RequestI
   return response.json() as Promise<T>;
 }
 
-export async function syncYouTubeListeningSummary(
+async function syncDriveListeningSummary(
   accessToken: string,
-  localSessions: ListeningSessionRecord[]
+  localSessions: ListeningSessionRecord[],
+  fileName: string,
+  source: ListeningSource
 ): Promise<ListeningSessionRecord[]> {
   const listParams = new URLSearchParams({
     spaces: 'appDataFolder',
@@ -41,7 +44,7 @@ export async function syncYouTubeListeningSummary(
     `${DRIVE_FILES_URL}?${listParams.toString()}`,
     accessToken
   );
-  let fileId = fileList.files?.find((file) => file.name === SUMMARY_FILE_NAME)?.id;
+  let fileId = fileList.files?.find((file) => file.name === fileName)?.id;
   let remoteSessions: ListeningSessionRecord[] = [];
 
   if (fileId) {
@@ -51,7 +54,7 @@ export async function syncYouTubeListeningSummary(
         accessToken
       );
       if (Array.isArray(content)) {
-        remoteSessions = content.filter(isSessionRecord);
+        remoteSessions = content.filter((record) => isSessionRecord(record, source));
       }
     } catch (error) {
       if (error instanceof Error && /Drive 404/.test(error.message)) fileId = undefined;
@@ -68,7 +71,7 @@ export async function syncYouTubeListeningSummary(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: SUMMARY_FILE_NAME,
+          name: fileName,
           mimeType: 'application/json',
           parents: ['appDataFolder'],
         }),
@@ -91,10 +94,46 @@ export async function syncYouTubeListeningSummary(
   return merged;
 }
 
-function isSessionRecord(value: unknown): value is ListeningSessionRecord {
+async function readDriveListeningSummary(
+  accessToken: string,
+  fileName: string,
+  source: ListeningSource
+): Promise<ListeningSessionRecord[]> {
+  const params = new URLSearchParams({ spaces: 'appDataFolder', pageSize: '100', fields: 'files(id,name)' });
+  const files = await driveRequest<DriveFileListResponse>(`${DRIVE_FILES_URL}?${params.toString()}`, accessToken);
+  const fileId = files.files?.find((file) => file.name === fileName)?.id;
+  if (!fileId) return [];
+  const content = await driveRequest<unknown>(`${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?alt=media`, accessToken);
+  return Array.isArray(content) ? content.filter((record) => isSessionRecord(record, source)) : [];
+}
+
+/** Read legacy Drive records for a one-time, non-destructive import into account sync. */
+export function readYouTubeListeningSummary(accessToken: string): Promise<ListeningSessionRecord[]> {
+  return readDriveListeningSummary(accessToken, YOUTUBE_SUMMARY_FILE_NAME, 'youtube');
+}
+
+export function readLocalListeningSummary(accessToken: string): Promise<ListeningSessionRecord[]> {
+  return readDriveListeningSummary(accessToken, LOCAL_SUMMARY_FILE_NAME, 'local');
+}
+
+export async function syncYouTubeListeningSummary(
+  accessToken: string,
+  localSessions: ListeningSessionRecord[]
+): Promise<ListeningSessionRecord[]> {
+  return syncDriveListeningSummary(accessToken, localSessions, YOUTUBE_SUMMARY_FILE_NAME, 'youtube');
+}
+
+export async function syncLocalListeningSummary(
+  accessToken: string,
+  localSessions: ListeningSessionRecord[]
+): Promise<ListeningSessionRecord[]> {
+  return syncDriveListeningSummary(accessToken, localSessions, LOCAL_SUMMARY_FILE_NAME, 'local');
+}
+
+function isSessionRecord(value: unknown, expectedSource: ListeningSource): value is ListeningSessionRecord {
   if (!value || typeof value !== 'object') return false;
   const record = value as Partial<ListeningSessionRecord>;
-  return typeof record.id === 'string' && record.source === 'youtube' &&
+  return typeof record.id === 'string' && record.source === expectedSource &&
     typeof record.trackId === 'string' && typeof record.title === 'string' &&
     typeof record.artist === 'string' && typeof record.listenedMs === 'number' &&
     (record.durationMs === undefined || (typeof record.durationMs === 'number' && Number.isFinite(record.durationMs))) &&

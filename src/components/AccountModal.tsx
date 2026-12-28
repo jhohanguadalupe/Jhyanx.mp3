@@ -5,6 +5,7 @@ import {
   Image,
   Linking,
   Modal,
+  NativeModules,
   Platform,
   ScrollView,
   Share,
@@ -17,12 +18,15 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import Slider from '@react-native-community/slider';
 import { ACCENT_THEMES, useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS } from '../theme/colors';
 import { GoogleSignInButton } from './OAuthButtons';
+import { TvQrLoginPanel } from './TvQrLoginPanel';
 import { ListeningSummaryModal } from './ListeningSummaryModal';
+import { IS_TV_EDITION } from '../config/tvMode';
 import type { ListeningSource } from '../services/listeningStats';
 import {
   clampInterfaceScale,
@@ -33,6 +37,7 @@ import {
 } from '../utils/interfaceScale';
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5];
+const PERSONAL_PAGE_URL = 'https://jhohanguadalupe.pages.dev/';
 const INTERFACE_SIZE_OPTIONS = [
   { id: 'small', label: 'Pequeño', scale: INTERFACE_SIZE_PRESETS.small },
   { id: 'medium', label: 'Mediano', scale: INTERFACE_SIZE_PRESETS.medium },
@@ -41,7 +46,8 @@ const INTERFACE_SIZE_OPTIONS = [
 
 export function AccountModal() {
   const { width: windowWidth } = useWindowDimensions();
-  const isDesktopWeb = Platform.OS === 'web' && windowWidth >= 1000;
+  const isTvOnly = IS_TV_EDITION || Platform.isTV;
+  const isDesktopWeb = (Platform.OS === 'web' && windowWidth >= 1000) || isTvOnly;
   const {
     googleWebClientId,
     googleAndroidClientId,
@@ -84,9 +90,10 @@ export function AccountModal() {
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [draftGoogleWeb, setDraftGoogleWeb] = useState(googleWebClientId);
   const [draftGoogleAndroid, setDraftGoogleAndroid] = useState(googleAndroidClientId);
-  const [draftName, setDraftName] = useState(appPrefs.customDisplayName);
+  const [draftName, setDraftName] = useState(appPrefs.customDisplayName || displayName);
   const [showDeveloperKeys, setShowDeveloperKeys] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showWebsiteToast, setShowWebsiteToast] = useState(false);
   const [summarySource, setSummarySource] = useState<ListeningSource | null>(null);
   const [interfaceScaleDraft, setInterfaceScaleDraft] = useState(() => getInterfaceScale(appPrefs));
@@ -95,7 +102,7 @@ export function AccountModal() {
     if (isAccountModalOpen) {
       setDraftGoogleWeb(googleWebClientId);
       setDraftGoogleAndroid(googleAndroidClientId);
-      setDraftName(appPrefs.customDisplayName);
+      setDraftName(appPrefs.customDisplayName || displayName);
       setInterfaceScaleDraft(getInterfaceScale(appPrefs));
       setInlineNotice(null);
     }
@@ -103,6 +110,7 @@ export function AccountModal() {
     appPrefs.customDisplayName,
     appPrefs.interfaceScale,
     appPrefs.interfaceSize,
+    displayName,
     googleAndroidClientId,
     googleWebClientId,
     isAccountModalOpen,
@@ -127,12 +135,64 @@ export function AccountModal() {
   };
 
   const handleSaveName = async () => {
-    await updateAppPrefs({ customDisplayName: draftName.trim() });
+    const nextName = draftName.trim();
+    await updateAppPrefs({
+      customDisplayName: nextName,
+      ...(nextName !== displayName ? { showGreeting: true } : {}),
+    });
     setInlineNotice('Tu nombre personalizado fue actualizado.');
   };
 
   const openPersonalPage = () => {
-    Linking.openURL('https://jhohanguadalupe.pages.dev/').catch(() => {});
+    Linking.openURL(PERSONAL_PAGE_URL).catch(() => {});
+  };
+
+  const showTemporaryNotice = (message: string) => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    setInlineNotice(message);
+    noticeTimerRef.current = setTimeout(() => {
+      setInlineNotice((current) => (current === message ? null : current));
+      noticeTimerRef.current = null;
+    }, 5000);
+  };
+
+  const copyWebsiteLink = async (url: string, successMessage: string) => {
+    try {
+      const copied = await Clipboard.setStringAsync(url);
+      showTemporaryNotice(copied ? successMessage : 'No se pudo copiar el enlace.');
+    } catch {
+      showTemporaryNotice('No se pudo copiar el enlace.');
+    }
+  };
+
+  const openPlayerWebPage = () => {
+    const targetUrl = 'https://jhyanxmp3.pages.dev/';
+    if (Platform.OS === 'android') {
+      const braveTab = NativeModules.BraveTabModule;
+      if (braveTab && typeof braveTab.openUrl === 'function') {
+        void braveTab.openUrl(targetUrl).catch(() => {
+          void Linking.openURL(targetUrl).catch(() => {});
+        });
+        return;
+      }
+    }
+    Linking.openURL(targetUrl).catch(() => {});
+  };
+
+  const commitInterfaceScale = (rawScale: number) => {
+    const scale = Math.round(clampInterfaceScale(rawScale) * 100) / 100;
+    const preset = INTERFACE_SIZE_OPTIONS.find(
+      (option) => Math.abs(option.scale - scale) < 0.015
+    );
+    setInterfaceScaleDraft(scale);
+    void updateAppPrefs({
+      interfaceScale: scale,
+      ...(preset ? { interfaceSize: preset.id } : {}),
+    });
+  };
+
+  const stepInterfaceScale = (delta: number) => {
+    commitInterfaceScale(interfaceScaleDraft + delta);
   };
 
   const handleSaveKeys = async () => {
@@ -239,18 +299,6 @@ export function AccountModal() {
               <Text style={styles.noticeText}>{inlineNotice}</Text>
             </View>
           ) : null}
-          {showWebsiteToast ? (
-            <TouchableOpacity
-              style={[styles.websiteToast, { borderColor: `${accentColor}66` }]}
-              onPress={openPersonalPage}
-              accessibilityRole="link"
-              accessibilityLabel="Abrir mi página personal"
-            >
-              <Ionicons name="globe-outline" size={15} color={accentColor} />
-              <Text style={styles.websiteToastText}>Mi página personal</Text>
-              <Ionicons name="open-outline" size={14} color={accentColor} />
-            </TouchableOpacity>
-          ) : null}
 
           <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false}>
             {/* Profile Hero */}
@@ -274,17 +322,57 @@ export function AccountModal() {
               </View>
             </View>
 
-            <TouchableOpacity
-              style={styles.websiteRow}
-              onPress={openPersonalPage}
-              accessibilityRole="link"
-              accessibilityLabel="Abrir mi página personal, jhohanguadalupe.pages.dev"
-              activeOpacity={0.78}
-            >
+            <Text style={styles.fieldLabel}>Mi página personal</Text>
+            <View style={[styles.websiteRow, styles.personalPageWebsiteRow]}>
               <Ionicons name="globe-outline" size={17} color={COLORS.textMuted} />
               <Text style={styles.websiteRowText}>jhohanguadalupe.pages.dev</Text>
-              <Ionicons name="open-outline" size={15} color={COLORS.textMuted} />
-            </TouchableOpacity>
+              <View style={styles.websiteActions}>
+                <TouchableOpacity
+                  style={styles.websiteActionButton}
+                  onPress={() => void copyWebsiteLink(PERSONAL_PAGE_URL, 'Enlace de la página copiada.')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Copiar enlace de mi página personal"
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="copy-outline" size={15} color={COLORS.textMuted} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.websiteActionButton}
+                  onPress={openPersonalPage}
+                  accessibilityRole="link"
+                  accessibilityLabel="Abrir mi página personal, jhohanguadalupe.pages.dev"
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="open-outline" size={15} color={COLORS.textMuted} />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <Text style={styles.fieldLabel}>Enlace del reproductor</Text>
+            <View style={[styles.websiteRow, styles.playerLinkWebsiteRow]}>
+              <Ionicons name="musical-notes-outline" size={17} color={accentColor} />
+              <Text style={styles.websiteRowText}>https://jhyanxmp3.pages.dev</Text>
+              <View style={styles.websiteActions}>
+                <TouchableOpacity
+                  style={styles.websiteActionButton}
+                  onPress={() => void copyWebsiteLink('https://jhyanxmp3.pages.dev', 'Enlace del reproductor copiado.')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Copiar enlace del reproductor"
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="copy-outline" size={15} color={accentColor} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.websiteActionButton}
+                  onPress={openPlayerWebPage}
+                  accessibilityRole="link"
+                  accessibilityLabel="Abrir enlace del reproductor, https://jhyanxmp3.pages.dev"
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="open-outline" size={15} color={accentColor} />
+                </TouchableOpacity>
+              </View>
+            </View>
 
             {/* Google Account Section */}
             <View style={styles.sectionCard}>
@@ -323,17 +411,18 @@ export function AccountModal() {
               ) : (
                 <>
                   <Text style={styles.sectionSub}>
-                    Inicia sesión con Google para sincronizar tus preferencias de la app y cargar tus playlists y Me gusta de YouTube.
+                    Inicia sesión con Google para sincronizar tus preferencias de YouTube y guardar tus resúmenes de escucha.
                   </Text>
                   {youtubeError ? (
                     <Text style={styles.errorText}>{youtubeError}</Text>
                   ) : null}
+                  <TvQrLoginPanel size={156} />
                   <GoogleSignInButton />
                 </>
               )}
             </View>
 
-            {Platform.OS !== 'web' ? (
+            {Platform.OS !== 'web' && !isTvOnly ? (
               <TouchableOpacity
                 style={styles.channelManageRow}
                 onPress={() => { setSummarySource('local'); closeAccountModal(); }}
@@ -486,7 +575,7 @@ export function AccountModal() {
               </View>
 
               <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Mostrar saludo en Biblioteca</Text>
+              <Text style={styles.switchLabel}>Mostrar en pantalla</Text>
                 <Switch
                   value={appPrefs.showGreeting}
                   onValueChange={(v) => updateAppPrefs({ showGreeting: v })}
@@ -567,28 +656,18 @@ export function AccountModal() {
                 </Text>
               </View>
               <View style={styles.interfaceScaleSliderRow}>
-                <Text style={styles.interfaceScaleBound}>0.75×</Text>
+                <Text style={styles.interfaceScaleBound}>{INTERFACE_SCALE_MIN.toFixed(2)}×</Text>
                 <Slider
                   style={styles.interfaceScaleSlider}
                   minimumValue={INTERFACE_SCALE_MIN}
                   maximumValue={INTERFACE_SCALE_MAX}
-                  step={0.01}
+                  step={0.02}
                   value={interfaceScaleDraft}
                   minimumTrackTintColor={accentColor}
                   maximumTrackTintColor={COLORS.border}
                   thumbTintColor={accentColor}
-                  onValueChange={(value) => setInterfaceScaleDraft(clampInterfaceScale(value))}
-                  onSlidingComplete={(value) => {
-                    const scale = clampInterfaceScale(value);
-                    const preset = INTERFACE_SIZE_OPTIONS.find(
-                      (option) => Math.abs(option.scale - scale) < 0.015
-                    );
-                    setInterfaceScaleDraft(scale);
-                    void updateAppPrefs({
-                      interfaceScale: scale,
-                      ...(preset ? { interfaceSize: preset.id } : {}),
-                    });
-                  }}
+                  onValueChange={(value) => setInterfaceScaleDraft(Math.round(clampInterfaceScale(value) * 100) / 100)}
+                  onSlidingComplete={commitInterfaceScale}
                   accessibilityLabel="Tamaño de toda la interfaz"
                   accessibilityValue={{
                     min: INTERFACE_SCALE_MIN,
@@ -597,7 +676,27 @@ export function AccountModal() {
                     text: `${Math.round(interfaceScaleDraft * 100)} por ciento`,
                   }}
                 />
-                <Text style={styles.interfaceScaleBound}>1.35×</Text>
+                <Text style={styles.interfaceScaleBound}>{INTERFACE_SCALE_MAX.toFixed(2)}×</Text>
+                <View style={styles.interfaceScaleStepGroup}>
+                  <TouchableOpacity
+                    style={styles.interfaceScaleStepBtn}
+                    onPress={() => stepInterfaceScale(-0.02)}
+                    disabled={interfaceScaleDraft <= INTERFACE_SCALE_MIN + 0.001}
+                    accessibilityRole="button"
+                    accessibilityLabel="Reducir tamaño de interfaz"
+                  >
+                    <Text style={styles.interfaceScaleStepText}>-</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.interfaceScaleStepBtn}
+                    onPress={() => stepInterfaceScale(0.02)}
+                    disabled={interfaceScaleDraft >= INTERFACE_SCALE_MAX - 0.001}
+                    accessibilityRole="button"
+                    accessibilityLabel="Aumentar tamaño de interfaz"
+                  >
+                    <Text style={styles.interfaceScaleStepText}>+</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
 
@@ -616,19 +715,6 @@ export function AccountModal() {
                   thumbColor={appPrefs.youtubeAutoPlayNext ? accentColor : COLORS.textMuted}
                 />
               </View>
-
-              {Platform.OS === 'android' && !Platform.isTV ? (
-                <View style={styles.switchRow}>
-                  <Text style={styles.switchLabel}>Seguir reproduciendo en segundo plano</Text>
-                  <Switch
-                    value={appPrefs.youtubeBackgroundPlayback}
-                    onValueChange={(value) => void updateAppPrefs({ youtubeBackgroundPlayback: value })}
-                    trackColor={{ false: COLORS.border, true: `${accentColor}77` }}
-                    thumbColor={appPrefs.youtubeBackgroundPlayback ? accentColor : COLORS.textMuted}
-                    accessibilityLabel="Seguir reproduciendo YouTube en segundo plano"
-                  />
-                </View>
-              ) : null}
 
               <TouchableOpacity
                 style={[styles.smallBtn, { marginTop: 5, borderColor: `${accentColor}55` }]}
@@ -777,15 +863,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 12,
-    marginTop: -4,
+    marginTop: 8,
     marginBottom: 12,
     backgroundColor: 'rgba(255,255,255,0.035)',
     borderRadius: 12,
   },
+  personalPageWebsiteRow: {
+    marginTop: 8,
+  },
+  playerLinkWebsiteRow: {
+    marginTop: 8,
+  },
   websiteRowText: {
     flex: 1,
+    minWidth: 0,
     color: COLORS.textMuted,
     fontSize: 11.5,
+  },
+  websiteActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  websiteActionButton: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
   },
   sectionCard: {
     backgroundColor: COLORS.bgElevated,
@@ -1025,12 +1130,35 @@ const styles = StyleSheet.create({
   },
   interfaceScaleSlider: {
     flex: 1,
+    minWidth: 0,
     height: 34,
   },
   interfaceScaleBound: {
     color: COLORS.textMuted,
     fontSize: 9.5,
     fontWeight: '600',
+  },
+  interfaceScaleStepGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginLeft: 2,
+  },
+  interfaceScaleStepBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bgElevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  interfaceScaleStepText: {
+    color: COLORS.text,
+    fontSize: 16,
+    fontWeight: '800',
+    lineHeight: 18,
   },
   statsLine: {
     color: COLORS.textSecondary,

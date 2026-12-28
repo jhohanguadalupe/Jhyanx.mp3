@@ -13,6 +13,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 import { OAUTH_DEFAULTS } from '../config/oauthDefaults';
+import { IS_TV_EDITION } from '../config/tvMode';
 import {
   fetchGoogleUserProfile,
   fetchPersonalizedYouTubeMix,
@@ -31,12 +32,31 @@ import {
   signOutNativeGoogle,
 } from '../services/googleNativeAuth';
 import {
+  beginGoogleWebSignIn,
   clearGoogleWebSession,
   consumeGoogleWebAuthRedirect,
   googleWebAuthErrorMessage,
   requestGoogleWebSessionToken,
   requestSilentGoogleWebToken,
+  requestWebDriveAppDataAccess,
 } from '../services/googleWebAuth';
+import {
+  loadListeningSessions,
+  mergeListeningSessions,
+} from '../services/listeningStats';
+import {
+  readLocalListeningSummary,
+  readYouTubeListeningSummary,
+} from '../services/youtubeSummarySync';
+import {
+  readYouTubePreferences,
+  type YouTubePreferencesSnapshot,
+} from '../services/youtubePreferencesSync';
+import {
+  syncAccountListeningSessions,
+  syncAccountAppPreferences,
+  syncAccountYouTubePreferences,
+} from '../services/accountSync';
 import { COLORS } from '../theme/colors';
 import { clampInterfaceScale, INTERFACE_SIZE_PRESETS } from '../utils/interfaceScale';
 
@@ -47,11 +67,15 @@ const STORAGE_KEYS = {
   LEGACY_GOOGLE: '@pulsebeat/google_yt_auth_v1',
   GOOGLE_REFRESH_TOKEN: '@jhyanx/google_refresh_token_v1',
   APP_PREFS_PREFIX: '@jhyanx/app_prefs_',
+  APP_PREFS_REVISION_PREFIX: '@jhyanx/app_prefs_revision_',
   YOUTUBE_TASTE_SEEDS_PREFIX: '@jhyanx/youtube_taste_seeds_',
   YOUTUBE_ACCOUNT_CACHE_PREFIX: '@jhyanx/youtube_account_cache_v1_',
   YOUTUBE_MIX_CACHE_PREFIX: '@jhyanx/youtube_mix_cache_v1_',
+  YOUTUBE_MIX_ROUNDS_PREFIX: '@jhyanx/youtube_mix_rounds_v1_',
   HIDDEN_YOUTUBE_CHANNELS_PREFIX: 'pulsebeat.youtube.hiddenChannels.v1.',
   YOUTUBE_CHANNEL_ORDER_PREFIX: 'pulsebeat.youtube.channelOrder.v1.',
+  YOUTUBE_PREFERENCES_REVISION_PREFIX: '@jhyanx/youtube_preferences_revision_v1_',
+  ACCOUNT_SYNC_DRIVE_IMPORT_PREFIX: '@jhyanx/account_sync_drive_import_v1_',
 };
 
 export type AccentThemeId =
@@ -83,6 +107,7 @@ export interface AppPreferences {
   accentId: AccentThemeId;
   customDisplayName: string;
   showGreeting: boolean;
+  showGreetingSet: boolean;
   defaultPlaybackRate: number;
   interfaceSize: InterfaceSize;
   interfaceScale: number;
@@ -94,7 +119,8 @@ const DEFAULT_APP_PREFS: AppPreferences = {
   accentMode: 'loop',
   accentId: 'cyan',
   customDisplayName: '',
-  showGreeting: true,
+  showGreeting: false,
+  showGreetingSet: false,
   defaultPlaybackRate: 1.0,
   interfaceSize: 'medium',
   interfaceScale: INTERFACE_SIZE_PRESETS.medium,
@@ -219,6 +245,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     : [];
   const youtubeChannelOrderLoaded = storedYouTubeChannelOrder?.storageKey === youtubeChannelOrderStorageKey;
   const youtubeChannelOrderRef = useRef<{ storageKey: string; ids: string[] } | null>(null);
+  const youtubePreferenceRevisionStorageKey = `${STORAGE_KEYS.YOUTUBE_PREFERENCES_REVISION_PREFIX}${googleProfile?.id || 'guest'}`;
+  const [storedYouTubePreferenceRevision, setStoredYouTubePreferenceRevision] = useState<{
+    storageKey: string;
+    updatedAt: number;
+  } | null>(null);
+  const youtubePreferenceRevision = storedYouTubePreferenceRevision?.storageKey === youtubePreferenceRevisionStorageKey
+    ? storedYouTubePreferenceRevision
+    : null;
+  const youtubePreferenceRevisionRef = useRef<{ storageKey: string; updatedAt: number } | null>(null);
+  const youtubePreferencesSyncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [youtubeLoading, setYoutubeLoading] = useState(false);
   const [youtubeMixLoading, setYoutubeMixLoading] = useState(false);
   const [youtubeError, setYoutubeError] = useState<string | null>(null);
@@ -226,6 +262,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const recentMixIdsRef = useRef<string[]>([]);
 
   const [appPrefs, setAppPrefs] = useState<AppPreferences>(DEFAULT_APP_PREFS);
+  const [appPrefsSyncRevision, setAppPrefsSyncRevision] = useState(0);
+  const [appPrefsLoadedFor, setAppPrefsLoadedFor] = useState<string | null>(null);
+  const appPrefsSyncRevisionRef = useRef(0);
+  const appPrefsSyncRunningRef = useRef(false);
   const [loopPhase, setLoopPhase] = useState(0);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [isFollowedChannelsOpen, setIsFollowedChannelsOpen] = useState(false);
@@ -287,13 +327,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => { active = false; };
   }, [youtubeChannelOrderStorageKey]);
 
+  useEffect(() => {
+    let active = true;
+    youtubePreferenceRevisionRef.current = null;
+    AsyncStorage.getItem(youtubePreferenceRevisionStorageKey)
+      .then((raw) => {
+        if (!active) return;
+        const parsed = raw ? Number(raw) : 0;
+        const loaded = {
+          storageKey: youtubePreferenceRevisionStorageKey,
+          updatedAt: Number.isFinite(parsed) && parsed > 0 ? parsed : 0,
+        };
+        youtubePreferenceRevisionRef.current = loaded;
+        setStoredYouTubePreferenceRevision(loaded);
+      })
+      .catch(() => {
+        if (!active) return;
+        const loaded = { storageKey: youtubePreferenceRevisionStorageKey, updatedAt: 0 };
+        youtubePreferenceRevisionRef.current = loaded;
+        setStoredYouTubePreferenceRevision(loaded);
+      });
+    return () => { active = false; };
+  }, [youtubePreferenceRevisionStorageKey]);
+
   const setYouTubeChannelOrder = useCallback((channelIds: string[]) => {
     const nextIds = [...new Set(channelIds.filter((id) => typeof id === 'string' && id.length > 0))];
     const next = { storageKey: youtubeChannelOrderStorageKey, ids: nextIds };
+    const previousUpdatedAt = youtubePreferenceRevisionRef.current?.storageKey === youtubePreferenceRevisionStorageKey
+      ? youtubePreferenceRevisionRef.current.updatedAt
+      : 0;
+    const revision = { storageKey: youtubePreferenceRevisionStorageKey, updatedAt: Math.max(Date.now(), previousUpdatedAt + 1) };
     youtubeChannelOrderRef.current = next;
+    youtubePreferenceRevisionRef.current = revision;
     setStoredYouTubeChannelOrder(next);
-    AsyncStorage.setItem(youtubeChannelOrderStorageKey, JSON.stringify(nextIds)).catch(() => {});
-  }, [youtubeChannelOrderStorageKey]);
+    setStoredYouTubePreferenceRevision(revision);
+    AsyncStorage.multiSet([
+      [youtubeChannelOrderStorageKey, JSON.stringify(nextIds)],
+      [youtubePreferenceRevisionStorageKey, String(revision.updatedAt)],
+    ]).catch(() => {});
+  }, [youtubeChannelOrderStorageKey, youtubePreferenceRevisionStorageKey]);
 
   const setYouTubeChannelsHidden = useCallback((channelIds: string[], hidden: boolean) => {
     const currentIds = hiddenYouTubeChannelsRef.current?.storageKey === hiddenYouTubeStorageKey
@@ -306,17 +378,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ? [...new Set([...currentIds, ...channelIds])]
       : currentIds.filter((id) => !channelIdSet.has(id));
     const next = { storageKey: hiddenYouTubeStorageKey, ids: nextIds };
+    const previousUpdatedAt = youtubePreferenceRevisionRef.current?.storageKey === youtubePreferenceRevisionStorageKey
+      ? youtubePreferenceRevisionRef.current.updatedAt
+      : 0;
+    const revision = { storageKey: youtubePreferenceRevisionStorageKey, updatedAt: Math.max(Date.now(), previousUpdatedAt + 1) };
     hiddenYouTubeChannelsRef.current = next;
+    youtubePreferenceRevisionRef.current = revision;
     setStoredHiddenYouTubeChannels(next);
-    AsyncStorage.setItem(hiddenYouTubeStorageKey, JSON.stringify(nextIds)).catch(() => {});
-  }, [hiddenYouTubeStorageKey, storedHiddenYouTubeChannels]);
+    setStoredYouTubePreferenceRevision(revision);
+    AsyncStorage.multiSet([
+      [hiddenYouTubeStorageKey, JSON.stringify(nextIds)],
+      [youtubePreferenceRevisionStorageKey, String(revision.updatedAt)],
+    ]).catch(() => {});
+  }, [hiddenYouTubeStorageKey, storedHiddenYouTubeChannels, youtubePreferenceRevisionStorageKey]);
 
   const setYouTubeChannelHidden = useCallback((channelId: string, hidden: boolean) => {
     setYouTubeChannelsHidden([channelId], hidden);
   }, [setYouTubeChannelsHidden]);
 
   // Smooth, subtle color loop across all 8 signature colors when accentMode === 'loop'
+  // Disabled on native Android/TV so the CPU/GPU doesn't re-render the entire track tree every 400ms.
   useEffect(() => {
+    if (Platform.OS !== 'web' || IS_TV_EDITION || Platform.isTV) return;
     if (appPrefs.accentMode !== 'loop') return;
     const total = ACCENT_THEMES.length;
     const interval = setInterval(() => {
@@ -371,11 +454,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const persistAuthConfig = useCallback(async (next: StoredAuthConfig) => {
     configRef.current = next;
     try {
-      // Access tokens are short lived. Keep them in memory and let Google
-      // restore/renew them; never leave bearer tokens in browser localStorage.
+      // Access tokens are short lived. Keep them in memory on web and let Google
+      // restore/renew them; on native TV/Android keep them alongside refresh fallback
+      // so the user never has to re-scan the QR code on restart.
       await AsyncStorage.setItem(
         STORAGE_KEYS.AUTH_CONFIG,
-        JSON.stringify({ ...next, googleAccessToken: null })
+        JSON.stringify(
+          Platform.OS === 'web'
+            ? { ...next, googleAccessToken: null }
+            : next
+        )
       );
     } catch {
       // Ignore storage error
@@ -428,6 +516,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (Platform.OS === 'android') {
+        if (refreshToken) {
+          try {
+            const res = await fetch('https://jhyanxmp3.pages.dev/api/auth/google/tv-pair', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'refresh', tvRefreshToken: refreshToken }),
+            });
+            if (res.status === 401) {
+              googleRefreshTokenRef.current = null;
+              await SecureStore.deleteItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
+              await AsyncStorage.removeItem(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
+              setGoogleAccessToken(null);
+              await persistAuthConfig({
+                ...configRef.current,
+                googleAccessToken: null,
+                googleTokenExpiresAt: null,
+              });
+              return null;
+            }
+            const refreshed = (await res.json().catch(() => ({}))) as {
+              accessToken?: string;
+              tvRefreshToken?: string;
+              expiresIn?: number;
+            };
+            if (res.ok && refreshed.accessToken) {
+              const nextRefresh = refreshed.tvRefreshToken || refreshToken;
+              const nextExpiresAt = Date.now() + (Number(refreshed.expiresIn) || 3500) * 1000;
+              googleRefreshTokenRef.current = nextRefresh;
+              await SecureStore.setItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN, nextRefresh).catch(() => {});
+              await AsyncStorage.setItem(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN, nextRefresh).catch(() => {});
+              setGoogleAccessToken(refreshed.accessToken);
+              await persistAuthConfig({
+                ...configRef.current,
+                googleAccessToken: refreshed.accessToken,
+                googleTokenExpiresAt: nextExpiresAt,
+              });
+              return refreshed.accessToken;
+            }
+          } catch {
+            if (!forceRefresh && currentToken && expiresAt > Date.now()) {
+              return currentToken;
+            }
+          }
+        }
         const freshToken = await refreshNativeGoogleAccessToken(
           snapshot.googleWebClientId,
           currentToken
@@ -501,8 +633,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const requestYouTubeSummarySyncAccess = useCallback(async () => {
-    if (Platform.OS !== 'android' || !googleProfile?.id) return null;
-    const token = await requestGoogleDriveAppDataAccess(googleWebClientId);
+    if (!googleProfile?.id) return null;
+    if (Platform.OS === 'web') {
+      const startedRedirect = await beginGoogleWebSignIn(googleWebClientId);
+      if (startedRedirect) return null;
+      const token = await requestWebDriveAppDataAccess(googleWebClientId, googleProfile.email);
+      if (!token) return null;
+      const expiresAt = Date.now() + 3_500 * 1000;
+      setGoogleAccessToken(token);
+      await persistAuthConfig({
+        ...configRef.current,
+        googleAccessToken: token,
+        googleTokenExpiresAt: expiresAt,
+      });
+      return token;
+    }
+    const token =
+      Platform.OS === 'android'
+        ? await requestGoogleDriveAppDataAccess(googleWebClientId)
+        : null;
     if (!token) return null;
     const expiresAt = Date.now() + 3_500 * 1000;
     setGoogleAccessToken(token);
@@ -514,15 +663,192 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return token;
   }, [googleProfile?.id, googleWebClientId, persistAuthConfig]);
 
+  useEffect(() => {
+    const accountId = googleProfile?.id;
+    if (
+      !accountId ||
+      !googleAccessToken ||
+      !hiddenYouTubeChannelsLoaded ||
+      !youtubeChannelOrderLoaded ||
+      !youtubePreferenceRevision
+    ) return;
+
+    let active = true;
+    const revisionAtStart = youtubePreferenceRevision.updatedAt;
+    const currentLocalPreferences: YouTubePreferencesSnapshot = {
+      hiddenChannelIds: hiddenYouTubeChannelIds,
+      channelOrderIds: youtubeChannelOrderIds,
+      updatedAt: revisionAtStart,
+    };
+    const sync = () => {
+      const task = youtubePreferencesSyncQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          if (!active) return;
+          try {
+            const token = await getValidGoogleAccessToken();
+            if (!token || !active) return;
+            let localPreferences = currentLocalPreferences;
+            const migrationKey = `${STORAGE_KEYS.ACCOUNT_SYNC_DRIVE_IMPORT_PREFIX}${accountId}_preferences`;
+            const lastDriveAttempt = Number(await AsyncStorage.getItem(migrationKey).catch(() => '0'));
+            if (!Number.isFinite(lastDriveAttempt) || Date.now() - lastDriveAttempt > 24 * 60 * 60 * 1000) {
+              try {
+                const legacy = await readYouTubePreferences(token);
+                if (legacy && legacy.updatedAt > localPreferences.updatedAt) localPreferences = legacy;
+              } catch {
+                // Account sync works even if Drive has not been authorized.
+              }
+              await AsyncStorage.setItem(migrationKey, String(Date.now())).catch(() => {});
+            }
+            const synced = await syncAccountYouTubePreferences(token, localPreferences);
+            if (!active) return;
+            const latestRevision = youtubePreferenceRevisionRef.current;
+            if (
+              latestRevision?.storageKey !== youtubePreferenceRevisionStorageKey ||
+              latestRevision.updatedAt !== revisionAtStart &&
+              latestRevision.updatedAt > synced.updatedAt
+            ) return;
+
+            const hidden = { storageKey: hiddenYouTubeStorageKey, ids: synced.hiddenChannelIds };
+            const ordered = { storageKey: youtubeChannelOrderStorageKey, ids: synced.channelOrderIds };
+            hiddenYouTubeChannelsRef.current = hidden;
+            youtubeChannelOrderRef.current = ordered;
+            setStoredHiddenYouTubeChannels(hidden);
+            setStoredYouTubeChannelOrder(ordered);
+            const revision = {
+              storageKey: youtubePreferenceRevisionStorageKey,
+              updatedAt: synced.updatedAt,
+            };
+            youtubePreferenceRevisionRef.current = revision;
+            setStoredYouTubePreferenceRevision(revision);
+            await AsyncStorage.multiSet([
+              [hiddenYouTubeStorageKey, JSON.stringify(synced.hiddenChannelIds)],
+              [youtubeChannelOrderStorageKey, JSON.stringify(synced.channelOrderIds)],
+              [youtubePreferenceRevisionStorageKey, String(synced.updatedAt)],
+            ]).catch(() => {});
+          } catch {
+            // Keep the device's current YouTube preferences available offline.
+          }
+        });
+      youtubePreferencesSyncQueueRef.current = task.catch(() => {});
+    };
+
+    const initialTimer = setTimeout(sync, 350);
+    const timer = setInterval(sync, Platform.OS !== 'web' ? 300_000 : 60_000);
+    return () => {
+      active = false;
+      clearTimeout(initialTimer);
+      clearInterval(timer);
+    };
+  }, [
+    getValidGoogleAccessToken,
+    googleAccessToken,
+    googleProfile?.id,
+    hiddenYouTubeChannelIds,
+    hiddenYouTubeChannelsLoaded,
+    hiddenYouTubeStorageKey,
+    youtubeChannelOrderIds,
+    youtubeChannelOrderLoaded,
+    youtubeChannelOrderStorageKey,
+    youtubePreferenceRevision,
+    youtubePreferenceRevisionStorageKey,
+  ]);
+
+  const listeningSummaryAutoSyncRef = useRef<{
+    accountId: string;
+    running: boolean;
+    lastErrorAt: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const accountId = googleProfile?.id;
+    if (!accountId) {
+      listeningSummaryAutoSyncRef.current = null;
+      return;
+    }
+    if (!googleAccessToken) return;
+    if (listeningSummaryAutoSyncRef.current?.accountId !== accountId) {
+      listeningSummaryAutoSyncRef.current = {
+        accountId,
+        running: false,
+        lastErrorAt: 0,
+      };
+    }
+    const syncState = listeningSummaryAutoSyncRef.current;
+    if (!syncState) return;
+    let active = true;
+
+    const runSync = async () => {
+      if (!active || syncState.running) return;
+      syncState.running = true;
+      try {
+        const token = await getValidGoogleAccessToken();
+        if (!token || !active) return;
+
+        if (Platform.OS !== 'web' && !IS_TV_EDITION && !Platform.isTV) {
+          let localSessions = await loadListeningSessions('local');
+          const importKey = `${STORAGE_KEYS.ACCOUNT_SYNC_DRIVE_IMPORT_PREFIX}${accountId}_local`;
+          const lastImport = Number(await AsyncStorage.getItem(importKey).catch(() => '0'));
+          if (!Number.isFinite(lastImport) || Date.now() - lastImport > 24 * 60 * 60 * 1000) {
+            try {
+              localSessions = mergeListeningSessions(localSessions, await readLocalListeningSummary(token));
+            } catch {
+              // Local account sync does not depend on Drive authorization.
+            }
+            await AsyncStorage.setItem(importKey, String(Date.now())).catch(() => {});
+          }
+          await syncAccountListeningSessions(token, accountId, 'local', localSessions);
+          if (!active) return;
+        }
+
+        let youtubeSessions = await loadListeningSessions('youtube', accountId);
+        const guestSessions = await loadListeningSessions('youtube', 'guest');
+        if (guestSessions.length > 0) youtubeSessions = mergeListeningSessions(youtubeSessions, guestSessions);
+        const youtubeImportKey = `${STORAGE_KEYS.ACCOUNT_SYNC_DRIVE_IMPORT_PREFIX}${accountId}_youtube`;
+        const lastYouTubeImport = Number(await AsyncStorage.getItem(youtubeImportKey).catch(() => '0'));
+        if (!Number.isFinite(lastYouTubeImport) || Date.now() - lastYouTubeImport > 24 * 60 * 60 * 1000) {
+          try {
+            youtubeSessions = mergeListeningSessions(youtubeSessions, await readYouTubeListeningSummary(token));
+          } catch {
+            // Keep the new account sync independent of the optional Drive scope.
+          }
+          await AsyncStorage.setItem(youtubeImportKey, String(Date.now())).catch(() => {});
+        }
+        await syncAccountListeningSessions(token, accountId, 'youtube', youtubeSessions);
+      } catch {
+        syncState.lastErrorAt = Date.now();
+      } finally {
+        syncState.running = false;
+      }
+    };
+
+    void runSync();
+    const timer = setInterval(() => void runSync(), Platform.OS !== 'web' ? 300_000 : 60_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [getValidGoogleAccessToken, googleAccessToken, googleProfile?.id]);
+
   // Load app preferences whenever active Google user changes
   useEffect(() => {
     const profileKey = googleProfile?.id || 'guest';
+    const prefsKey = `${STORAGE_KEYS.APP_PREFS_PREFIX}${profileKey}`;
+    const revisionKey = `${STORAGE_KEYS.APP_PREFS_REVISION_PREFIX}${profileKey}`;
     Promise.all([
-      AsyncStorage.getItem(`${STORAGE_KEYS.APP_PREFS_PREFIX}${profileKey}`),
+      AsyncStorage.getItem(prefsKey),
       AsyncStorage.getItem(LEGACY_YOUTUBE_BACKGROUND_PLAYBACK_KEY),
+      AsyncStorage.getItem(revisionKey),
     ])
-      .then(([raw, legacyBackgroundPlayback]) => {
+      .then(([raw, legacyBackgroundPlayback, rawRevision]) => {
         const savedPrefs = raw ? JSON.parse(raw) as Partial<AppPreferences> : {};
+        const savedCustomName = typeof savedPrefs.customDisplayName === 'string'
+          ? savedPrefs.customDisplayName.trim()
+          : '';
+        const savedRevision = Number(rawRevision);
+        const revision = Number.isFinite(savedRevision) && savedRevision > 0
+          ? savedRevision
+          : raw ? Date.now() : 0;
         const legacyScale =
           savedPrefs.interfaceSize === 'small'
             ? INTERFACE_SIZE_PRESETS.small
@@ -532,6 +858,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAppPrefs({
           ...DEFAULT_APP_PREFS,
           ...savedPrefs,
+          showGreeting: savedPrefs.showGreetingSet === true
+            ? savedPrefs.showGreeting === true
+            : Boolean(googleProfile?.id) || Boolean(savedCustomName && savedPrefs.showGreeting === true),
+          showGreetingSet: savedPrefs.showGreetingSet === true,
           youtubeBackgroundPlayback:
             typeof savedPrefs.youtubeBackgroundPlayback === 'boolean'
               ? savedPrefs.youtubeBackgroundPlayback
@@ -541,9 +871,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               ? clampInterfaceScale(savedPrefs.interfaceScale)
               : legacyScale,
         });
+        appPrefsSyncRevisionRef.current = revision;
+        setAppPrefsSyncRevision(revision);
+        setAppPrefsLoadedFor(profileKey);
+        if (raw && !rawRevision) AsyncStorage.setItem(revisionKey, String(revision)).catch(() => {});
       })
-      .catch(() => {});
+      .catch(() => {
+        appPrefsSyncRevisionRef.current = 0;
+        setAppPrefsSyncRevision(0);
+        setAppPrefsLoadedFor(profileKey);
+      });
   }, [googleProfile?.id]);
+
+  useEffect(() => {
+    const accountId = googleProfile?.id;
+    if (Platform.OS === 'web' || !accountId || !googleAccessToken || appPrefsLoadedFor !== accountId) return;
+    let active = true;
+    const profileKey = accountId;
+    const prefsKey = `${STORAGE_KEYS.APP_PREFS_PREFIX}${profileKey}`;
+    const revisionKey = `${STORAGE_KEYS.APP_PREFS_REVISION_PREFIX}${profileKey}`;
+    const sync = async () => {
+      if (!active || appPrefsSyncRunningRef.current) return;
+      appPrefsSyncRunningRef.current = true;
+      const revisionAtStart = appPrefsSyncRevisionRef.current;
+      const prefsAtStart = appPrefs;
+      try {
+        const token = await getValidGoogleAccessToken();
+        if (!token || !active) return;
+        const synced = await syncAccountAppPreferences(
+          token,
+          prefsAtStart as unknown as Record<string, unknown>,
+          revisionAtStart
+        );
+        if (!active || !synced) return;
+        if (appPrefsSyncRevisionRef.current !== revisionAtStart &&
+            appPrefsSyncRevisionRef.current > synced.updatedAt) return;
+        const syncedGreetingWasSet = synced.values.showGreetingSet === true;
+        const next = {
+          ...DEFAULT_APP_PREFS,
+          ...synced.values,
+          showGreeting: syncedGreetingWasSet
+            ? synced.values.showGreeting === true
+            : true,
+          showGreetingSet: syncedGreetingWasSet,
+        } as AppPreferences;
+        const serializedCurrent = JSON.stringify(appPrefs);
+        const serializedNext = JSON.stringify(next);
+        if (serializedCurrent !== serializedNext) {
+          setAppPrefs(next);
+          await AsyncStorage.setItem(prefsKey, serializedNext).catch(() => {});
+        }
+        if (synced.updatedAt !== appPrefsSyncRevisionRef.current) {
+          appPrefsSyncRevisionRef.current = synced.updatedAt;
+          setAppPrefsSyncRevision(synced.updatedAt);
+          await AsyncStorage.setItem(revisionKey, String(synced.updatedAt)).catch(() => {});
+        }
+      } catch {
+        // Local preferences remain usable when Google or the network is unavailable.
+      } finally {
+        appPrefsSyncRunningRef.current = false;
+      }
+    };
+    void sync();
+    const timer = setInterval(() => void sync(), 300_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [appPrefs, appPrefsLoadedFor, appPrefsSyncRevision, getValidGoogleAccessToken, googleAccessToken, googleProfile?.id]);
 
   const loadYouTubeWithToken = useCallback(
     async (
@@ -599,26 +994,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           JSON.stringify({ profile: prof, likedVideos: likes, playlists: pls, subscriptions: subs })
         ).catch(() => {});
 
-        // The YouTube Data API does not expose watch history. On the web,
-        // retain artists the user searched for or played inside this site so
-        // their taste mix can still personalize beyond followed channels.
-        if (Platform.OS === 'web') {
-          try {
-            const savedSeeds = await AsyncStorage.getItem(
-              `${STORAGE_KEYS.YOUTUBE_TASTE_SEEDS_PREFIX}${prof.id}`
-            );
-            youtubeExtraSeedsRef.current = savedSeeds
-              ? Array.from(
-                  new Set(
-                    (JSON.parse(savedSeeds) as string[])
-                      .filter((seed) => typeof seed === 'string' && seed.trim())
-                      .map((seed) => seed.trim())
-                  )
-                ).slice(0, 12)
-              : [];
-          } catch {
-            youtubeExtraSeedsRef.current = [];
-          }
+        // The YouTube Data API does not expose watch history. Retain artists
+        // the user searched for or played inside this app so their taste mix
+        // can still personalize beyond followed channels across reloads.
+        try {
+          const savedSeeds = await AsyncStorage.getItem(
+            `${STORAGE_KEYS.YOUTUBE_TASTE_SEEDS_PREFIX}${prof.id}`
+          );
+          youtubeExtraSeedsRef.current = savedSeeds
+            ? Array.from(
+                new Set(
+                  (JSON.parse(savedSeeds) as string[])
+                    .filter((seed) => typeof seed === 'string' && seed.trim())
+                    .map((seed) => seed.trim())
+                )
+              ).slice(0, 12)
+            : [];
+        } catch {
+          youtubeExtraSeedsRef.current = [];
         }
 
         const base = {
@@ -631,6 +1024,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           googleProfile: prof,
         });
 
+        const mixCacheKey = `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${prof.id}`;
+        const roundsStorageKey = `${STORAGE_KEYS.YOUTUBE_MIX_ROUNDS_PREFIX}${prof.id}`;
+        let persistedRounds: string[][] = [];
+        try {
+          const rawRounds = await AsyncStorage.getItem(roundsStorageKey);
+          const parsedRounds: unknown = rawRounds ? JSON.parse(rawRounds) : [];
+          if (Array.isArray(parsedRounds)) {
+            persistedRounds = parsedRounds
+              .filter((r): r is string[] => Array.isArray(r))
+              .slice(0, 2);
+          }
+        } catch {
+          persistedRounds = [];
+        }
+        const initialExcludes = Array.from(new Set(persistedRounds.flat())).slice(0, 200);
+        recentMixIdsRef.current = initialExcludes;
+
+        if (IS_TV_EDITION || Platform.isTV) {
+          const cachedMixRaw = await AsyncStorage.getItem(mixCacheKey).catch(() => null);
+          if (cachedMixRaw) {
+            try {
+              const cachedMix = JSON.parse(cachedMixRaw);
+              if (Array.isArray(cachedMix) && cachedMix.length > 0) {
+                setYoutubeRecommended(cachedMix);
+                setYoutubeMixLoading(false);
+                return;
+              }
+            } catch {
+              // Fall through to build a fresh mix if the cached mix is invalid.
+            }
+          }
+        }
+
         setYoutubeMixLoading(true);
         fetchPersonalizedYouTubeMix(
           token,
@@ -638,15 +1064,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           subs,
           pls,
           youtubeExtraSeedsRef.current,
-          []
+          initialExcludes
         )
           .then((mix) => {
             setYoutubeRecommended(mix);
-            recentMixIdsRef.current = mix.map((m) => m.id).slice(0, 80);
-            AsyncStorage.setItem(
-              `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${prof.id}`,
-              JSON.stringify(mix)
-            ).catch(() => {});
+            const nextRounds = [mix.map((m) => m.id), ...persistedRounds].slice(0, 2);
+            recentMixIdsRef.current = Array.from(new Set(nextRounds.flat())).slice(0, 200);
+            AsyncStorage.setItem(roundsStorageKey, JSON.stringify(nextRounds)).catch(() => {});
+            AsyncStorage.setItem(mixCacheKey, JSON.stringify(mix)).catch(() => {});
           })
           .catch(() => {})
           .finally(() => setYoutubeMixLoading(false));
@@ -694,9 +1119,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         if (Platform.OS !== 'web') {
           try {
-            googleRefreshTokenRef.current = await SecureStore.getItemAsync(
-              STORAGE_KEYS.GOOGLE_REFRESH_TOKEN
-            );
+            googleRefreshTokenRef.current =
+              (await SecureStore.getItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => null)) ||
+              (await AsyncStorage.getItem(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => null));
           } catch {
             // Keep the existing access-token login working if secure storage is unavailable.
           }
@@ -865,6 +1290,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ) => {
       if (refreshToken && Platform.OS !== 'web') {
         googleRefreshTokenRef.current = refreshToken;
+        await AsyncStorage.setItem(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN, refreshToken).catch(() => {});
         try {
           await SecureStore.setItemAsync(
             STORAGE_KEYS.GOOGLE_REFRESH_TOKEN,
@@ -900,9 +1326,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!activeToken) return [];
       setYoutubeMixLoading(true);
       try {
+        const roundsStorageKey = googleProfile?.id
+          ? `${STORAGE_KEYS.YOUTUBE_MIX_ROUNDS_PREFIX}${googleProfile.id}`
+          : null;
+        let persistedRounds: string[][] = [];
+        if (roundsStorageKey) {
+          try {
+            const rawRounds = await AsyncStorage.getItem(roundsStorageKey);
+            const parsedRounds: unknown = rawRounds ? JSON.parse(rawRounds) : [];
+            if (Array.isArray(parsedRounds)) {
+              persistedRounds = parsedRounds
+                .filter((r): r is string[] => Array.isArray(r))
+                .slice(0, 2);
+            }
+          } catch {
+            persistedRounds = [];
+          }
+        }
         const combinedExcludes = Array.from(
-          new Set([...excludeIds, ...recentMixIdsRef.current])
-        ).slice(0, 120);
+          new Set([...excludeIds, ...persistedRounds.flat(), ...recentMixIdsRef.current])
+        ).slice(0, 220);
         const mix = await fetchPersonalizedYouTubeMix(
           activeToken,
           youtubeLikedVideos,
@@ -913,9 +1356,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
         if (mix.length > 0) {
           setYoutubeRecommended(mix);
-          recentMixIdsRef.current = Array.from(
-            new Set([...mix.map((m) => m.id), ...recentMixIdsRef.current])
-          ).slice(0, 90);
+          const nextRounds = [mix.map((m) => m.id), ...persistedRounds].slice(0, 2);
+          recentMixIdsRef.current = Array.from(new Set(nextRounds.flat())).slice(0, 200);
+          if (roundsStorageKey) {
+            AsyncStorage.setItem(roundsStorageKey, JSON.stringify(nextRounds)).catch(() => {});
+          }
           if (googleProfile?.id) {
             AsyncStorage.setItem(
               `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${googleProfile.id}`,
@@ -939,8 +1384,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     youtubeExtraSeedsRef.current = [
       clean,
       ...youtubeExtraSeedsRef.current.filter((s) => s.toLowerCase() !== clean.toLowerCase()),
-    ].slice(0, Platform.OS === 'web' ? 12 : 6);
-    if (Platform.OS === 'web' && googleProfile?.id) {
+    ].slice(0, 12);
+    if (googleProfile?.id) {
       AsyncStorage.setItem(
         `${STORAGE_KEYS.YOUTUBE_TASTE_SEEDS_PREFIX}${googleProfile.id}`,
         JSON.stringify(youtubeExtraSeedsRef.current)
@@ -957,6 +1402,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     if (Platform.OS !== 'web') {
       await SecureStore.deleteItemAsync(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
+      await AsyncStorage.removeItem(STORAGE_KEYS.GOOGLE_REFRESH_TOKEN).catch(() => {});
     }
     if (Platform.OS === 'android') {
       await signOutNativeGoogle();
@@ -980,9 +1426,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const updateAppPrefs = useCallback(
     async (patch: Partial<AppPreferences>) => {
       const profileKey = googleProfile?.id || 'guest';
+      const revisionKey = `${STORAGE_KEYS.APP_PREFS_REVISION_PREFIX}${profileKey}`;
+      const nextRevision = Math.max(Date.now(), appPrefsSyncRevisionRef.current + 1);
+      appPrefsSyncRevisionRef.current = nextRevision;
+      setAppPrefsSyncRevision(nextRevision);
+      await AsyncStorage.setItem(revisionKey, String(nextRevision)).catch(() => {});
       const safePatch =
-        typeof patch.interfaceScale === 'number'
-          ? { ...patch, interfaceScale: clampInterfaceScale(patch.interfaceScale) }
+        typeof patch.interfaceScale === 'number' || typeof patch.showGreeting === 'boolean'
+          ? {
+              ...patch,
+              ...(typeof patch.interfaceScale === 'number'
+                ? { interfaceScale: clampInterfaceScale(patch.interfaceScale) }
+                : {}),
+              ...(typeof patch.showGreeting === 'boolean' ? { showGreetingSet: true } : {}),
+            }
           : patch;
       setAppPrefs((prev) => {
         const next = { ...prev, ...safePatch };
@@ -1027,7 +1484,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return appPrefs.customDisplayName.trim();
     }
     if (googleProfile?.name) {
-      return googleProfile.name.split(' ')[0];
+      return googleProfile.name.trim().split(/\s+/)[0] || 'Invitado';
     }
     return 'Invitado';
   }, [appPrefs.customDisplayName, googleProfile?.name]);

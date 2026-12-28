@@ -67,6 +67,34 @@ export function isYouTubeShortVideo(video: Partial<YouTubeVideoItem> & { descrip
   );
 }
 
+const shortCheckCache = new Map<string, boolean>();
+
+async function isVerticalOembedShort(videoId: string): Promise<boolean> {
+  const cached = shortCheckCache.get(videoId);
+  if (cached !== undefined) return cached;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return false;
+    const data = (await res.json()) as { width?: number; height?: number };
+    const isVertical = Boolean(
+      typeof data.width === 'number' &&
+      typeof data.height === 'number' &&
+      data.width > 0 &&
+      data.height > data.width
+    );
+    shortCheckCache.set(videoId, isVertical);
+    return isVertical;
+  } catch {
+    return false;
+  }
+}
+
 function isShortFormat(
   title: string,
   description: string,
@@ -105,18 +133,25 @@ async function filterShortYouTubeVideos(
       // Keep known non-Short results if YouTube temporarily rejects enrichment.
     }
   }
-  return candidates
-    .map((candidate) => {
-      const metadata = details.get(candidate.id);
-      if (!metadata) return candidate;
-      return {
-        ...candidate,
-        title: metadata.title || candidate.title,
-        durationSeconds: metadata.durationSeconds || candidate.durationSeconds,
-        isShort: isShortFormat(metadata.title || candidate.title, metadata.description, metadata.thumbnails, metadata.durationSeconds),
-      };
-    })
-    .filter((candidate) => !isYouTubeShortVideo(candidate));
+  const mapped = candidates.map((candidate) => {
+    const metadata = details.get(candidate.id);
+    if (!metadata) return candidate;
+    return {
+      ...candidate,
+      title: metadata.title || candidate.title,
+      durationSeconds: metadata.durationSeconds || candidate.durationSeconds,
+      isShort: isShortFormat(metadata.title || candidate.title, metadata.description, metadata.thumbnails, metadata.durationSeconds),
+    };
+  });
+  const nonTextShorts = mapped.filter((candidate) => !isYouTubeShortVideo(candidate));
+  const verticalFlags = await Promise.all(
+    nonTextShorts.map((candidate) =>
+      candidate.durationSeconds && candidate.durationSeconds <= 185
+        ? isVerticalOembedShort(candidate.id)
+        : Promise.resolve(false)
+    )
+  );
+  return nonTextShorts.filter((_, idx) => !verticalFlags[idx]);
 }
 
 function parseIsoDurationSeconds(iso?: string): number {
@@ -336,11 +371,23 @@ export async function fetchYouTubePlaylistVideos(
   accessToken: string,
   playlistId: string
 ): Promise<YouTubeVideoItem[]> {
-  const data = await fetchJsonWithAuth(
-    `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=30&playlistId=${encodeURIComponent(playlistId)}`,
-    accessToken
-  );
-  const items: any[] = data.items || [];
+  const items: any[] = [];
+  let pageToken: string | undefined;
+  let pages = 0;
+
+  do {
+    const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const data = await fetchJsonWithAuth(
+      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(playlistId)}${pageParam}`,
+      accessToken
+    );
+    if (Array.isArray(data.items)) {
+      items.push(...data.items);
+    }
+    pageToken = typeof data.nextPageToken === 'string' && data.nextPageToken ? data.nextPageToken : undefined;
+    pages += 1;
+  } while (pageToken && pages < 40);
+
   const candidates = items
     .map((item): YouTubeVideoItem | null => {
       const videoId = item.snippet?.resourceId?.videoId;
@@ -397,6 +444,30 @@ export async function fetchYouTubeArtistMusicPage(
     videos,
     nextPageToken: data.nextPageToken || null,
   };
+}
+
+/**
+ * Fetches multiple pages of a channel's uploads playlist so artist mixes
+ * include both recent releases and older catalog tracks.
+ */
+export async function fetchYouTubeArtistCatalogPages(
+  accessToken: string,
+  uploadsPlaylistId: string,
+  maxPages = 3
+): Promise<YouTubeVideoItem[]> {
+  const collected = new Map<string, YouTubeVideoItem>();
+  let pageToken: string | null | undefined = null;
+
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    const page = await fetchYouTubeArtistMusicPage(accessToken, uploadsPlaylistId, pageToken);
+    for (const video of page.videos) {
+      if (!collected.has(video.id)) collected.set(video.id, video);
+    }
+    if (!page.nextPageToken) break;
+    pageToken = page.nextPageToken;
+  }
+
+  return Array.from(collected.values());
 }
 
 export async function fetchYouTubeSubscriptions(
@@ -481,10 +552,12 @@ export function isYouTubeMusicSubscription(
 export async function searchYouTubeMusic(
   accessToken: string,
   query: string,
-  maxResults = 20
+  maxResults = 20,
+  order: 'relevance' | 'date' | 'viewCount' | 'rating' = 'relevance'
 ): Promise<YouTubeVideoItem[]> {
+  const orderParam = order !== 'relevance' ? `&order=${order}` : '';
   const data = await fetchJsonWithAuth(
-    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${maxResults}&q=${encodeURIComponent(query)}`,
+    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=${maxResults}${orderParam}&q=${encodeURIComponent(query)}`,
     accessToken
   );
   const items: any[] = data.items || [];
@@ -576,14 +649,12 @@ function normalizeChannelArtistName(value: string): string {
 }
 
 async function fetchPopularMusicVideos(accessToken: string): Promise<YouTubeVideoItem[]> {
-  const videos: YouTubeVideoItem[] = [];
-  let pageToken: string | undefined;
-  // These chart pages broaden discovery beyond channels the user follows.
-  for (let page = 0; page < 3; page += 1) {
+  const regions = shuffleArray(['PE', 'AR', 'MX', 'CO', 'ES', 'US']).slice(0, 2);
+  const videos = new Map<string, YouTubeVideoItem>();
+  await Promise.all(regions.map(async (regionCode) => {
     try {
-      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
       const data = await fetchJsonWithAuth(
-        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,statistics&chart=mostPopular&regionCode=PE&videoCategoryId=10&maxResults=50${pageParam}`,
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,statistics&chart=mostPopular&regionCode=${regionCode}&videoCategoryId=10&maxResults=50`,
         accessToken
       );
       for (const item of data.items || []) {
@@ -594,29 +665,28 @@ async function fetchPopularMusicVideos(accessToken: string): Promise<YouTubeVide
         const isShort = isShortFormat(title, description, item.snippet?.thumbnails, seconds);
         if (isShort || item.snippet?.categoryId !== '10' || seconds < MIN_MUSIC_DURATION_SECONDS || seconds > 540) continue;
         if (NON_SONG_TITLE_RE.test(title) || SPAM_COVER_CHANNEL_RE.test(channelTitle)) continue;
-        videos.push({
-          id: item.id,
-          title,
-          channelTitle,
-          channelId: item.snippet?.channelId,
-          categoryId: '10',
-          isMusic: true,
-          isShort: false,
-          publishedAt: item.snippet?.publishedAt,
-          viewCount: Number(item.statistics?.viewCount || 0),
-          durationSeconds: seconds,
-          thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
-          ...buildVideoUrls(item.id),
-        });
+        if (!videos.has(item.id)) {
+          videos.set(item.id, {
+            id: item.id,
+            title,
+            channelTitle,
+            channelId: item.snippet?.channelId,
+            categoryId: '10',
+            isMusic: true,
+            isShort: false,
+            publishedAt: item.snippet?.publishedAt,
+            viewCount: Number(item.statistics?.viewCount || 0),
+            durationSeconds: seconds,
+            thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
+            ...buildVideoUrls(item.id),
+          });
+        }
       }
-      pageToken = data.nextPageToken || undefined;
-      if (!pageToken) break;
     } catch {
       // Charts may be unavailable for a region. Other taste sources still work.
-      break;
     }
-  }
-  return videos;
+  }));
+  return shuffleArray(Array.from(videos.values()));
 }
 
 function cleanSeedName(raw: string): string {
@@ -692,6 +762,18 @@ async function filterValidMusicSongs(
     }
   }
 
+  const shortCandidates = Array.from(validMap.values()).filter(
+    (v) => v.durationSeconds && v.durationSeconds <= 185
+  );
+  if (shortCandidates.length > 0) {
+    const verticalFlags = await Promise.all(
+      shortCandidates.map((v) => isVerticalOembedShort(v.id))
+    );
+    shortCandidates.forEach((v, idx) => {
+      if (verticalFlags[idx]) validMap.delete(v.id);
+    });
+  }
+
   return validMap;
 }
 
@@ -725,47 +807,87 @@ export async function fetchPersonalizedYouTubeMix(
   excludeVideoIds: string[] = []
 ): Promise<YouTubeVideoItem[]> {
   const TARGET_SONGS = 100;
+  const TARGET_DISCOVERY = 85;
+  const TARGET_FOLLOWED = 15;
   const excludeSet = new Set(excludeVideoIds);
+  const queryModifiers = ['musica', 'feat', 'remix', 'official audio', 'hits', 'session'];
+  const searchOrders: Array<'relevance' | 'viewCount' | 'date'> = ['relevance', 'viewCount', 'date'];
+  const trendQueries = shuffleArray([
+    'estrenos musica urbana',
+    'tendencias musica latina',
+    'top hits latino',
+    'nuevos lanzamientos musica',
+    'exitos reggaeton pop',
+    'musica nueva trending',
+  ]).slice(0, 2);
 
-  // 1. Prioritize verified music artist channels from user's subscriptions
+  // 1. Gather a varied sample (both recent & older) from followed music artist channels (15% pool)
   const musicSubs = subscriptions.filter(
     (s) => s.isMusicChannel && !NON_MUSIC_CHANNEL_NAME_RE.test(s.title)
   );
   const selectedMusicSubs = shuffleArray(musicSubs).slice(0, 12);
 
-  // 2. Gather recent uploads from each artist channel (1 quota unit each)
   const artistBucketsPromise = Promise.all(
     selectedMusicSubs.map((sub) =>
       sub.uploadsPlaylistId
         ? fetchYouTubePlaylistVideos(accessToken, sub.uploadsPlaylistId)
-            .then((list) => list.slice(0, 15))
+            .then((list) => shuffleArray(list).slice(0, 10))
             .catch(() => [] as YouTubeVideoItem[])
         : Promise.resolve([] as YouTubeVideoItem[])
     )
   );
 
-  // 3. Peek at up to 5 playlists for additional music taste context.
+  // 2. Peek at playlists for additional music taste context.
   const candidatePlaylists = shuffleArray(
     playlists.filter((pl) => pl.itemCount >= 2 && !NON_MUSIC_CHANNEL_NAME_RE.test(pl.title))
   ).slice(0, 4);
   const playlistBucketsPromise = Promise.all(
     candidatePlaylists.map((pl) =>
-      fetchYouTubePlaylistVideos(accessToken, pl.id).catch(() => [] as YouTubeVideoItem[])
+      fetchYouTubePlaylistVideos(accessToken, pl.id)
+        .then((list) => shuffleArray(list).slice(0, 15))
+        .catch(() => [] as YouTubeVideoItem[])
     )
   );
 
-  // 4. Gather chart discoveries alongside the user's follows, playlists, and likes.
-  const [artistBuckets, playlistBuckets, popularDiscoveries] = await Promise.all([
+  // 3. Search YouTube based on user's listening seeds & liked artists + trending hits
+  //    to discover songs from channels the user does not follow (85% target pool).
+  const derivedSeeds = Array.from(
+    new Set([
+      ...shuffleArray(extraSeeds.map((seed) => cleanSeedName(seed)).filter((s) => s.length > 1)),
+      ...shuffleArray(likedVideos)
+        .slice(0, 10)
+        .map((v) => cleanSeedName(v.channelTitle))
+        .filter((s) => s.length > 1),
+    ])
+  ).slice(0, 7);
+
+  const shuffledModifiers = shuffleArray(queryModifiers);
+  const shuffledOrders = shuffleArray(searchOrders);
+  const seedSearchBucketsPromise = Promise.all([
+    ...derivedSeeds.map((seed, index) => {
+      const modifier = shuffledModifiers[index % shuffledModifiers.length];
+      const order = shuffledOrders[index % shuffledOrders.length];
+      return searchYouTubeMusic(accessToken, `${seed} ${modifier}`, 25, order).catch(() => [] as YouTubeVideoItem[]);
+    }),
+    ...trendQueries.map((query, index) =>
+      searchYouTubeMusic(accessToken, query, 25, index === 0 ? 'date' : 'viewCount').catch(() => [] as YouTubeVideoItem[])
+    ),
+  ]);
+
+  // 4. Gather chart discoveries alongside user seeds, playlists, and follows.
+  const [artistBuckets, playlistBuckets, seedSearchBuckets, popularDiscoveries] = await Promise.all([
     artistBucketsPromise,
     playlistBucketsPromise,
+    seedSearchBucketsPromise,
     fetchPopularMusicVideos(accessToken),
   ]);
 
   const rawBuckets = [
-    ...artistBuckets,
-    ...playlistBuckets,
-    likedVideos.filter((video) => video.isMusic && video.categoryId === '10'),
+    ...seedSearchBuckets,
     popularDiscoveries,
+    ...playlistBuckets,
+    shuffleArray(likedVideos.filter((video) => video.isMusic && video.categoryId === '10')).slice(0, 6),
+    ...artistBuckets,
   ].filter((b) => b.length > 0);
 
   const allCandidates = rawBuckets.flat();
@@ -775,9 +897,7 @@ export async function fetchPersonalizedYouTubeMix(
 
   // 5. Batch-validate category (Music=10), duration (70s-9m), and clean titles
   const validMap = await filterValidMusicSongs(accessToken, allCandidates);
-  const tasteSeeds = extraSeeds
-    .map((seed) => cleanSeedName(seed).toLocaleLowerCase())
-    .filter((seed) => seed.length > 1);
+  const tasteSeeds = derivedSeeds.map((seed) => seed.toLocaleLowerCase());
 
   const cleanedBuckets = rawBuckets
     .map((bucket) =>
@@ -795,11 +915,8 @@ export async function fetchPersonalizedYouTubeMix(
     )
     .filter((b) => b.length > 0);
 
-  // 6. Interleave discovery tracks first, then add familiar followed artists.
-  const freshSeen = new Set<string>();
-  const freshMixed: YouTubeVideoItem[] = [];
-  const excludedFallback: YouTubeVideoItem[] = [];
-  const followedChannelIds = new Set(musicSubs.map((sub) => sub.channelId));
+  // 6. Partition into non-followed discoveries (65%) and followed artists (35%).
+  const followedChannelIds = new Set(subscriptions.map((sub) => sub.channelId));
   const discoveryBuckets = cleanedBuckets
     .map((bucket) => bucket.filter((video) => !video.channelId || !followedChannelIds.has(video.channelId)))
     .filter((bucket) => bucket.length > 0);
@@ -807,25 +924,58 @@ export async function fetchPersonalizedYouTubeMix(
     .map((bucket) => bucket.filter((video) => Boolean(video.channelId && followedChannelIds.has(video.channelId))))
     .filter((bucket) => bucket.length > 0);
 
-  for (const buckets of [discoveryBuckets, followedBuckets]) {
+  const collectFromBuckets = (
+    buckets: YouTubeVideoItem[][],
+    limit: number,
+    seen: Set<string>,
+    excludedOut: YouTubeVideoItem[]
+  ): YouTubeVideoItem[] => {
+    const picked: YouTubeVideoItem[] = [];
     const maxLen = Math.max(...buckets.map((bucket) => bucket.length), 0);
-    for (let i = 0; i < maxLen && freshMixed.length < TARGET_SONGS; i += 1) {
+    for (let i = 0; i < maxLen && picked.length < limit; i += 1) {
       for (const bucket of buckets) {
         const item = bucket[i];
-        if (!item || freshSeen.has(item.id)) continue;
-        freshSeen.add(item.id);
-        if (!excludeSet.has(item.id)) freshMixed.push(item);
-        else excludedFallback.push(item);
-        if (freshMixed.length >= TARGET_SONGS) break;
+        if (!item || seen.has(item.id)) continue;
+        seen.add(item.id);
+        if (!excludeSet.has(item.id)) picked.push(item);
+        else excludedOut.push(item);
+        if (picked.length >= limit) break;
       }
+    }
+    return picked;
+  };
+
+  const freshSeen = new Set<string>();
+  const excludedDiscovery: YouTubeVideoItem[] = [];
+  const excludedFollowed: YouTubeVideoItem[] = [];
+
+  const discoveryTracks = collectFromBuckets(discoveryBuckets, TARGET_DISCOVERY, freshSeen, excludedDiscovery);
+  const followedTracks = collectFromBuckets(followedBuckets, TARGET_FOLLOWED, freshSeen, excludedFollowed);
+
+  // Interleave ~65% discovery and ~35% followed tracks.
+  const combined: YouTubeVideoItem[] = [];
+  let dIdx = 0;
+  let fIdx = 0;
+  while (combined.length < TARGET_SONGS && (dIdx < discoveryTracks.length || fIdx < followedTracks.length)) {
+    for (let k = 0; k < 2 && dIdx < discoveryTracks.length && combined.length < TARGET_SONGS; k += 1) {
+      combined.push(discoveryTracks[dIdx++]);
+    }
+    if (fIdx < followedTracks.length && combined.length < TARGET_SONGS) {
+      combined.push(followedTracks[fIdx++]);
     }
   }
 
-  // Prefer unseen songs across remixes, but still fill a complete 100-song
-  // queue if the account has a smaller discoverable catalog.
-  if (freshMixed.length < TARGET_SONGS) {
-    freshMixed.push(...shuffleArray(excludedFallback).slice(0, TARGET_SONGS - freshMixed.length));
+  // Top up to 100 songs from remaining unseen candidates, then previously played fallbacks.
+  if (combined.length < TARGET_SONGS) {
+    combined.push(
+      ...collectFromBuckets([...discoveryBuckets, ...followedBuckets], TARGET_SONGS - combined.length, freshSeen, excludedDiscovery)
+    );
+  }
+  if (combined.length < TARGET_SONGS) {
+    combined.push(
+      ...shuffleArray([...excludedDiscovery, ...excludedFollowed]).slice(0, TARGET_SONGS - combined.length)
+    );
   }
 
-  return freshMixed.slice(0, TARGET_SONGS);
+  return combined.slice(0, TARGET_SONGS);
 }

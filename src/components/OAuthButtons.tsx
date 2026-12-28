@@ -3,6 +3,7 @@ import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native
 import * as Google from 'expo-auth-session/providers/google';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
+import { IS_TV_EDITION } from '../config/tvMode';
 import { COLORS } from '../theme/colors';
 import { signInWithNativeGoogle } from '../services/googleNativeAuth';
 import { beginGoogleWebSignIn } from '../services/googleWebAuth';
@@ -20,6 +21,8 @@ function GoogleAuthInner({
 }) {
   const { completeGoogleSignIn, setYoutubeError, redirectUriPreview } = useAuth();
   const [nativeSigningIn, setNativeSigningIn] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const isTvMode = IS_TV_EDITION || Platform.isTV;
 
   const [request, response, promptAsync] = Google.useAuthRequest({
     webClientId: webClientId || undefined,
@@ -32,6 +35,7 @@ function GoogleAuthInner({
       'profile',
       'email',
       'https://www.googleapis.com/auth/youtube.readonly',
+      'https://www.googleapis.com/auth/drive.appdata',
     ],
     // Google rejects `access_type=offline` in its implicit token flow on web.
     // Keep the refresh-token request for native sign-in, where the app can store it securely.
@@ -39,7 +43,7 @@ function GoogleAuthInner({
   });
 
   useEffect(() => {
-    if (Platform.OS === 'android') return;
+    if (Platform.OS === 'android' && !isTvMode) return;
     if (!response) return;
     if (response.type === 'success') {
       const authentication = response.authentication;
@@ -89,8 +93,17 @@ function GoogleAuthInner({
           // Native Google sign-in keeps its account in Google Play Services;
           // refresh access tokens silently instead of reopening a browser.
           await completeGoogleSignIn(token, null, 3_500);
+          return;
         }
       } catch (error) {
+        if (isTvMode && request) {
+          try {
+            await promptAsync();
+            return;
+          } catch {
+            // Fall through to report the original error if browser OAuth also fails.
+          }
+        }
         setYoutubeError(
           error instanceof Error
             ? `No se pudo iniciar sesión con Google: ${error.message}`
@@ -110,9 +123,12 @@ function GoogleAuthInner({
       style={[
         styles.googleBtn,
         compact && styles.compactBtn,
+        focused && { borderWidth: 2, borderColor: '#FFFFFF' },
         (Platform.OS === 'android' ? nativeSigningIn : !request) && { opacity: 0.6 },
       ]}
       disabled={Platform.OS === 'android' ? nativeSigningIn : !request}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       onPress={handleSignIn}
     >
       <Ionicons name="logo-google" size={18} color="#030303" />

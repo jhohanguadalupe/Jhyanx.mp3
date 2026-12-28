@@ -16,6 +16,10 @@ export interface ListeningSessionRecord {
   playCounted?: boolean;
   startedAt: number;
   updatedAt: number;
+  /** Server-assigned revision used to avoid re-uploading an unchanged session. */
+  syncRevision?: number;
+  /** Server timestamp for detecting local edits to an already synced session. */
+  syncUpdatedAt?: number;
 }
 
 export const LISTENING_PLAY_THRESHOLD_MS = 45_000;
@@ -64,11 +68,14 @@ export function normalizeListeningArtist(rawArtist: string, rawTitle = ''): stri
     const titleArtist = rawTitle.match(/^(.{1,60}?)\s+[–—-]\s+.{1,2}/);
     artist = titleArtist?.[1]?.trim() || 'Artista desconocido';
   }
-  return artist
-    .replace(/\s*[-–—]?\s*(?:official\s+artist\s+channel|official\s+channel|topic)$/i, '')
-    .replace(/\s*vevo$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim() || 'Artista desconocido';
+  const suffixPattern = /\s*[-–—]?\s*(?:official\s+artist\s+channel|official\s+channel|official|oficial|m[uú]sica|music|vevo|topic)$/i;
+  let normalized = artist;
+  while (suffixPattern.test(normalized)) {
+    const stripped = normalized.replace(suffixPattern, '').trim();
+    if (stripped.replace(/\s+/g, '').length < 3) break;
+    normalized = stripped;
+  }
+  return normalized.replace(/\s+/g, ' ').trim() || 'Artista desconocido';
 }
 
 function splitArtistList(value: string): string[] {
@@ -151,7 +158,16 @@ export function cleanListeningTitle(rawTitle: string, artist: string): string {
     .filter((name) => name !== 'Artista desconocido')
     .sort((a, b) => b.length - a.length);
   const knownArtists = new Set(artistNames.map((name) => name.toLocaleLowerCase()));
+  const knownArtistKeys = new Set(artistNames.map(getArtistIdentityKey));
   const titleParts = title.split(/\s+[|–—-]\s+/);
+  const leadingCredits = splitArtistList(titleParts[0] || '');
+  if (
+    titleParts.length > 1 &&
+    leadingCredits.some((candidate) => knownArtistKeys.has(getArtistIdentityKey(candidate)))
+  ) {
+    title = titleParts.slice(1).join(' - ').trim();
+  }
+
   const possibleCredits = titleParts[titleParts.length - 1] || '';
   const creditNames = possibleCredits.includes(',') ? splitArtistList(possibleCredits) : [];
   if (titleParts.length > 1 && creditNames.length > 1 && creditNames.every((name) =>
@@ -167,6 +183,67 @@ export function cleanListeningTitle(rawTitle: string, artist: string): string {
       .trim();
   }
   return title || originalTitle || 'Canción desconocida';
+}
+
+function getArtistIdentityKey(value: string): string {
+  return normalizeListeningArtist(value)
+    .toLocaleLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function choosePreferredArtistName(first: string, firstMs: number, second: string, secondMs: number): string {
+  if (firstMs !== secondMs) return firstMs > secondMs ? first : second;
+  if (first.length !== second.length) return first.length > second.length ? first : second;
+  const firstUpper = first === first.toLocaleUpperCase();
+  const secondUpper = second === second.toLocaleUpperCase();
+  if (firstUpper !== secondUpper) return firstUpper ? second : first;
+  return first;
+}
+
+function mergeSimilarSummaryArtists(
+  rawArtists: Map<string, ListeningSummaryArtist>,
+  channelIdsByKey: Map<string, Set<string>>
+): ListeningSummaryArtist[] {
+  const entries = Array.from(rawArtists.entries()).map(([key, artist]) => ({
+    key,
+    artist: { ...artist },
+    channels: new Set(channelIdsByKey.get(key) || []),
+  }));
+  // Process longer/more listened entries first so canonical names like "Rusherking" absorb shorter variants like "RUSHER".
+  entries.sort((a, b) => b.artist.listenedMs - a.artist.listenedMs || b.key.length - a.key.length);
+
+  const merged: typeof entries = [];
+  for (const entry of entries) {
+    const match = merged.find((target) => {
+      for (const ch of entry.channels) {
+        if (target.channels.has(ch)) return true;
+      }
+      if (entry.key.length >= 5 && target.key.length >= 5) {
+        return target.key.startsWith(entry.key) || entry.key.startsWith(target.key);
+      }
+      return false;
+    });
+
+    if (!match) {
+      merged.push(entry);
+      continue;
+    }
+
+    match.artist.name = choosePreferredArtistName(
+      match.artist.name,
+      match.artist.listenedMs,
+      entry.artist.name,
+      entry.artist.listenedMs
+    );
+    match.artist.listenedMs += entry.artist.listenedMs;
+    if (!match.artist.imageUri && entry.artist.imageUri) match.artist.imageUri = entry.artist.imageUri;
+    if (!match.artist.channelId && entry.artist.channelId) match.artist.channelId = entry.artist.channelId;
+    for (const ch of entry.channels) match.channels.add(ch);
+  }
+
+  return merged.map((item) => item.artist);
 }
 
 export async function loadListeningSessions(
@@ -258,6 +335,7 @@ export function buildListeningSummary(
       (sinceTimestamp === undefined || session.startedAt >= sinceTimestamp)
   );
   const artists = new Map<string, ListeningSummaryArtist>();
+  const channelIdsByArtistKey = new Map<string, Set<string>>();
   const tracks = new Map<string, ListeningSummaryTrack>();
   let totalListenedMs = 0;
 
@@ -265,7 +343,7 @@ export function buildListeningSummary(
     totalListenedMs += session.listenedMs;
     const artistNames = normalizeListeningArtists(session.artist, session.title);
     for (const artistName of artistNames) {
-      const artistKey = artistName.toLocaleLowerCase();
+      const artistKey = getArtistIdentityKey(artistName) || artistName.toLocaleLowerCase();
       const artist = artists.get(artistKey) || {
         name: artistName,
         listenedMs: 0,
@@ -274,14 +352,20 @@ export function buildListeningSummary(
       };
       artist.listenedMs += session.listenedMs;
       if (!artist.imageUri && session.imageUri) artist.imageUri = session.imageUri;
-      if (artistNames.length === 1 && !artist.channelId && session.channelId) {
-        artist.channelId = session.channelId;
+      if (artistNames.length === 1 && session.channelId) {
+        if (!artist.channelId) artist.channelId = session.channelId;
+        const channels = channelIdsByArtistKey.get(artistKey) || new Set<string>();
+        channels.add(session.channelId);
+        channelIdsByArtistKey.set(artistKey, channels);
       }
       artists.set(artistKey, artist);
     }
 
     const trackArtist = artistNames.join(', ');
-    const trackArtistKey = artistNames.map((name) => name.toLocaleLowerCase()).sort().join(', ');
+    const trackArtistKey = artistNames
+      .map((name) => getArtistIdentityKey(name) || name.toLocaleLowerCase())
+      .sort()
+      .join(', ');
     const title = cleanListeningTitle(session.title, trackArtist);
     const trackKey = `${title.toLocaleLowerCase()}\u0000${trackArtistKey}`;
     const track = tracks.get(trackKey) || {
@@ -305,11 +389,13 @@ export function buildListeningSummary(
     .sort((a, b) => b.playCount - a.playCount || b.listenedMs - a.listenedMs)
     .slice(0, 5);
 
+  const mergedArtists = mergeSimilarSummaryArtists(artists, channelIdsByArtistKey)
+    .sort((a, b) => b.listenedMs - a.listenedMs)
+    .slice(0, 5);
+
   return {
     totalListenedMs,
-    topArtists: Array.from(artists.values())
-      .sort((a, b) => b.listenedMs - a.listenedMs)
-      .slice(0, 5),
+    topArtists: mergedArtists,
     topTrack: topTracks[0] || null,
     topTracks,
   };

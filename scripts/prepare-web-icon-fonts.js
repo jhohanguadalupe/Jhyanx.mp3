@@ -66,4 +66,21 @@ if (rewrittenReferences === 0) {
   throw new Error('No se encontraron referencias a las fuentes de iconos en el bundle web.');
 }
 
+const htmlPath = path.join(distDir, 'index.html');
+if (fs.existsSync(htmlPath)) {
+  let html = fs.readFileSync(htmlPath, 'utf8');
+  const pwaTags = [
+    '<link rel="manifest" href="/manifest.webmanifest" />',
+    '<meta name="mobile-web-app-capable" content="yes" />',
+    '<meta name="apple-mobile-web-app-capable" content="yes" />',
+    '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />',
+    '<meta name="apple-mobile-web-app-title" content="Jhyanx.mp3 Web" />',
+    '<link rel="apple-touch-icon" href="/pwa-icon-512.png" />',
+  ].join('\n');
+  if (!html.includes('manifest.webmanifest') && html.includes('</head>')) {
+    html = html.replace('</head>', `${pwaTags}\n</head>`);
+    fs.writeFileSync(htmlPath, html);
+  }
+}
+
 console.log(`Fuentes web listas: ${fonts.length}; referencias actualizadas: ${rewrittenReferences}.`);

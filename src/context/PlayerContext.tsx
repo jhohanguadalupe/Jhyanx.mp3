@@ -25,6 +25,7 @@ import {
   useAudioPlaylistStatus,
 } from 'expo-audio';
 import { DeviceEventEmitter, Platform } from 'react-native';
+import { IS_TV_EDITION } from '../config/tvMode';
 import { EQUALIZER_PRESETS } from '../constants/equalizer';
 import {
   createListeningSessionId,
@@ -183,7 +184,152 @@ interface PlaybackProgressContextValue {
 const PlayerContext = createContext<PlayerContextValue | null>(null);
 const PlaybackProgressContext = createContext<PlaybackProgressContextValue | null>(null);
 
+function TvBookmarksPlayerProvider({ children }: { children: React.ReactNode }) {
+  const [onlineBookmarks, setOnlineBookmarks] = useState<OnlineBookmark[]>(DEFAULT_BOOKMARKS);
+  const loadedRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(STORAGE_KEYS.ONLINE_BOOKMARKS)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) setOnlineBookmarks(parsed);
+      })
+      .catch(() => {})
+      .finally(() => {
+        loadedRef.current = true;
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    AsyncStorage.setItem(STORAGE_KEYS.ONLINE_BOOKMARKS, JSON.stringify(onlineBookmarks)).catch(() => {});
+  }, [onlineBookmarks]);
+
+  const addOnlineBookmark = useCallback(
+    (
+      rawUrl: string,
+      customTitle?: string
+    ): { ok: boolean; error?: string; item?: OnlineBookmark } => {
+      const parsed = parseOnlineMusicUrl(rawUrl);
+      if (!parsed) {
+        return {
+          ok: false,
+          error:
+            'Enlace no reconocido. Pega un enlace válido de YouTube (youtube.com / youtu.be).',
+        };
+      }
+      const item: OnlineBookmark = {
+        id: `online-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        platform: parsed.platform,
+        title: customTitle?.trim() || parsed.defaultTitle,
+        url: rawUrl.trim(),
+        embedUrl: parsed.embedUrl,
+        deepLinkUrl: parsed.deepLinkUrl,
+        addedAt: Date.now(),
+      };
+      setOnlineBookmarks((prev) => [item, ...prev]);
+      return { ok: true, item };
+    },
+    []
+  );
+
+  const removeOnlineBookmark = useCallback((id: string) => {
+    setOnlineBookmarks((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  const noopAsync = useCallback(async () => {}, []);
+  const value = useMemo<PlayerContextValue>(
+    () => ({
+      deviceTracks: [],
+      importedTracks: [],
+      allTracks: [],
+      isScanning: false,
+      permissionStatus: 'granted',
+      scanError: null,
+      scanDeviceAudio: noopAsync,
+      importAudioFiles: async () => 0,
+      importFolderAudio: async () => ({ imported: 0, totalFound: 0 }),
+      addDirectAudioUrl: async () => false,
+      deleteTrack: noopAsync,
+      prefetchTrackMetadata: noopAsync,
+      queue: [],
+      queueIndex: -1,
+      currentTrack: null,
+      isPlaying: false,
+      isBuffering: false,
+      duration: 0,
+      shuffle: false,
+      repeatMode: 'all',
+      playbackRate: 1,
+      volume: 1,
+      playTrack: noopAsync,
+      togglePlayPause: noopAsync,
+      playNext: noopAsync,
+      playPrevious: noopAsync,
+      seekTo: noopAsync,
+      toggleShuffle: () => {},
+      cycleRepeatMode: () => {},
+      setPlaybackRate: () => {},
+      setVolume: () => {},
+      pauseForExternalPlayback: noopAsync,
+      addToQueue: () => {},
+      playNextInQueue: () => {},
+      removeFromQueue: () => {},
+      clearQueue: () => {},
+      favoriteIds: [],
+      recentIds: [],
+      isFavorite: () => false,
+      toggleFavorite: () => {},
+      playlists: [],
+      createPlaylist: () => ({ id: '', name: '', trackIds: [], createdAt: 0 }),
+      renamePlaylist: () => {},
+      deletePlaylist: () => {},
+      addTrackToPlaylist: () => {},
+      removeTrackFromPlaylist: () => {},
+      lyricsMap: {},
+      getLyricsForTrack: () => '',
+      setTrackLyrics: () => {},
+      eqState: { enabled: false, preset: 'normal', bands: [0, 0, 0, 0, 0] },
+      setEqEnabled: () => {},
+      selectEqPreset: () => {},
+      updateEqBand: () => {},
+      sleepTimerMode: 'off',
+      sleepSecondsLeft: 0,
+      setSleepTimerMinutes: () => {},
+      setSleepTimerEndOfTrack: () => {},
+      cancelSleepTimer: () => {},
+      onlineBookmarks,
+      addOnlineBookmark,
+      removeOnlineBookmark,
+    }),
+    [addOnlineBookmark, noopAsync, onlineBookmarks, removeOnlineBookmark]
+  );
+
+  const progressValue = useMemo<PlaybackProgressContextValue>(
+    () => ({ currentTime: 0, duration: 0 }),
+    []
+  );
+
+  return (
+    <PlayerContext.Provider value={value}>
+      <PlaybackProgressContext.Provider value={progressValue}>
+        {children}
+      </PlaybackProgressContext.Provider>
+    </PlayerContext.Provider>
+  );
+}
+
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
+  if (IS_TV_EDITION || Platform.isTV) {
+    return <TvBookmarksPlayerProvider>{children}</TvBookmarksPlayerProvider>;
+  }
+  return <FullPlayerProvider>{children}</FullPlayerProvider>;
+}
+
+function FullPlayerProvider({ children }: { children: React.ReactNode }) {
   const player = useAudioPlaylist({
     sources: [],
     updateInterval: 250,

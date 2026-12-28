@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.pulsebeat.personalplayer",
+      "sha256_cert_fingerprints": [
+        "E1:9B:CC:5A:10:E5:E9:D8:94:EA:6F:BC:2D:8C:8E:C3:36:22:EC:B1:28:DB:81:3F:C3:70:74:3A:A8:6F:B0:61"
+      ]
+    }
+  }
+]

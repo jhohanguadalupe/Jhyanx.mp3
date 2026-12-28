@@ -24,8 +24,10 @@ import { InterfaceScaledText as Text } from './InterfaceScale';
 import { useAuth } from '../context/AuthContext';
 import {
   buildListeningSummary,
+  cleanListeningTitle,
   loadListeningSessions,
   mergeListeningSessions,
+  normalizeListeningArtist,
   normalizeListeningArtists,
   saveListeningSessions,
   type ListeningSessionRecord,
@@ -35,8 +37,14 @@ import {
   fetchYouTubeChannelAvatars,
   searchYouTubeArtistChannelAvatar,
 } from '../services/youtubeApi';
-import { syncYouTubeListeningSummary } from '../services/youtubeSummarySync';
+import {
+  readLocalListeningSummary,
+  readYouTubeListeningSummary,
+} from '../services/youtubeSummarySync';
+import { resetAccountListeningSummary, syncAccountListeningSessions } from '../services/accountSync';
 import { COLORS, NEON_COVER_PALETTES } from '../theme/colors';
+
+const APP_BRAND_ICON = require('../../assets/icon.png');
 
 type SummaryPeriod = 'month' | 'all';
 type SummaryCardFormat = 'portrait' | 'story';
@@ -54,13 +62,12 @@ interface SummaryDesignPreferences {
   bottomTone: number;
 }
 
-const DRIVE_SCOPE_GRANTED_PREFIX = '@jhyanx/youtube_summary_drive_scope_v1_';
 const ARTIST_AVATAR_CACHE_KEY = '@jhyanx/summary_artist_avatars_v1';
 const SUMMARY_DESIGN_STORAGE_KEY = '@jhyanx/listening/summary_design_v1';
 const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_SUMMARY_DESIGN: SummaryDesignPreferences = {
   customName: '',
-  cardFormat: 'story',
+  cardFormat: 'portrait',
   timeFormat: 'minutes',
   // Coral, wine and plum, matching the latest reference image.
   topPosition: 93,
@@ -108,6 +115,103 @@ function getPaletteColor(position: number, tone: number): string {
   return hslToHex(getPaletteHue(position), 100, lightness);
 }
 
+function cleanSummaryTrackTitle(rawTitle: string, artist = ''): string {
+  const title = artist ? cleanListeningTitle(rawTitle, artist) : rawTitle.trim();
+  return title
+    .replace(/\s*[\(\[]\s*(?:official\s*(?:music\s*)?(?:video|lyric\s*video|audio)|video\s*(?:oficial|l[ií]rico)|lyric\s*video|audio\s*oficial)\s*[\)\]]/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim() || rawTitle.trim();
+}
+
+async function downloadSummaryBlobInBrowser(imageBlob: Blob, filename: string): Promise<void> {
+  if (!imageBlob.size) throw new Error('La imagen del resumen está vacía.');
+
+  const objectUrl = URL.createObjectURL(imageBlob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+}
+
+async function inlineRemoteImagesForCanvas(element: HTMLElement): Promise<Record<string, string>> {
+  const urls = Array.from(element.querySelectorAll('img'))
+    .map((img) => img.currentSrc || img.getAttribute('src') || '')
+    .filter((src) => /^https?:\/\//i.test(src));
+  const uniqueUrls = Array.from(new Set(urls));
+  const resolved: Record<string, string> = {};
+
+  await Promise.all(
+    uniqueUrls.map(async (url) => {
+      try {
+        const response = await fetch(url, {
+          mode: 'cors',
+          referrerPolicy: 'no-referrer',
+          cache: 'no-store',
+        });
+        if (!response.ok) return;
+        const blob = await response.blob();
+        const dataUri = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            if (typeof reader.result === 'string') resolve(reader.result);
+            else reject(new Error('No se pudo leer la imagen.'));
+          };
+          reader.onerror = () => reject(new Error('No se pudo convertir la imagen.'));
+          reader.readAsDataURL(blob);
+        });
+        resolved[url] = dataUri;
+      } catch {
+        // Leave original URL if the host refuses CORS fetch.
+      }
+    })
+  );
+
+  return resolved;
+}
+
+async function captureWebSummaryBlob(element: HTMLElement): Promise<Blob> {
+  const html2canvas = (await import('html2canvas-pro')).default;
+  const inlinedImages = await inlineRemoteImagesForCanvas(element);
+  const rect = element.getBoundingClientRect();
+  const targetWidth = 2160;
+  const renderScale = Math.min(6, Math.max(4, targetWidth / Math.max(rect.width, 1)));
+  const canvas = await html2canvas(element, {
+    useCORS: true,
+    allowTaint: false,
+    backgroundColor: '#000000',
+    scale: renderScale,
+    logging: false,
+    onclone: (clonedDoc) => {
+      clonedDoc.querySelectorAll('img').forEach((img) => {
+        const src = img.getAttribute('src') || '';
+        const inlined = inlinedImages[src];
+        if (inlined) {
+          img.setAttribute('src', inlined);
+        }
+      });
+    },
+  });
+
+  return await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) {
+          resolve(blob);
+          return;
+        }
+        reject(new Error('No se pudo generar el PNG de alta calidad.'));
+      },
+      'image/png',
+      1
+    );
+  });
+}
+
 function formatListenedTime(milliseconds: number, format: SummaryTimeFormat): string {
   const minutes = Math.floor(Math.max(0, milliseconds) / 60_000);
   if (format === 'minutes') return minutes.toLocaleString('es-PE');
@@ -116,6 +220,34 @@ function formatListenedTime(milliseconds: number, format: SummaryTimeFormat): st
   if (hours === 0) return `${remainingMinutes} ${remainingMinutes === 1 ? 'minuto' : 'minutos'}`;
   if (remainingMinutes === 0) return `${hours} ${hours === 1 ? 'hora' : 'horas'}`;
   return `${hours} ${hours === 1 ? 'hora' : 'horas'} y ${remainingMinutes} ${remainingMinutes === 1 ? 'minuto' : 'minutos'}`;
+}
+
+function SummaryImage({
+  uri,
+  style,
+  onError,
+}: {
+  uri: string;
+  style?: any;
+  onError?: () => void;
+}) {
+  if (Platform.OS === 'web') {
+    return (
+      <img
+        src={uri}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={onError}
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          display: 'block',
+        }}
+      />
+    );
+  }
+  return <Image source={{ uri }} style={style} resizeMode="cover" onError={onError} />;
 }
 
 export function ListeningSummaryModal({
@@ -131,15 +263,19 @@ export function ListeningSummaryModal({
     googleProfile,
     displayName,
     accentColor,
+    youtubeSubscriptions,
     getValidGoogleAccessToken,
     requestYouTubeSummarySyncAccess,
   } = useAuth();
-  const [period, setPeriod] = useState<SummaryPeriod>('month');
+  const [period, setPeriod] = useState<SummaryPeriod>('all');
   const [summaryNow, setSummaryNow] = useState(0);
   const [sessions, setSessions] = useState<ListeningSessionRecord[]>([]);
   const [artistAvatars, setArtistAvatars] = useState<Record<string, string>>({});
+  const [failedImageUris, setFailedImageUris] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [syncMessage, setSyncMessage] = useState('');
   const [imageSaving, setImageSaving] = useState(false);
   const [artistFramePhase, setArtistFramePhase] = useState(0);
@@ -149,8 +285,10 @@ export function ListeningSummaryModal({
   const [isEditingName, setIsEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [isCapturing, setIsCapturing] = useState(false);
+  const [cardWidth, setCardWidth] = useState(360);
   const [colorPulse] = useState(() => new Animated.Value(0));
   const summaryCardRef = useRef<ViewShotRef>(null);
+  const webCaptureRef = useRef<React.ComponentRef<typeof View>>(null);
   const isYouTubeSummary = source === 'youtube';
   const needsYouTubeLogin = isYouTubeSummary && !googleProfile?.id;
   const summary = useMemo(() => {
@@ -163,11 +301,18 @@ export function ListeningSummaryModal({
     getPaletteColor(design.middlePosition, design.middleTone),
     getPaletteColor(design.bottomPosition, design.bottomTone),
   ], [design.bottomPosition, design.bottomTone, design.middlePosition, design.middleTone, design.topPosition, design.topTone]);
+  const rimPalette = useMemo(() => [
+    getPaletteColor(design.topPosition, Math.max(58, Math.min(72, design.topTone + 22))),
+    getPaletteColor(design.middlePosition, Math.max(52, Math.min(68, design.middleTone + 24))),
+    getPaletteColor(design.bottomPosition, Math.max(58, Math.min(72, design.bottomTone + 22))),
+  ], [design.bottomPosition, design.bottomTone, design.middlePosition, design.middleTone, design.topPosition, design.topTone]);
   const cardAspectRatio = design.cardFormat === 'portrait' ? 3 / 4 : 9 / 16;
   const isCompactCard = design.cardFormat === 'portrait';
+  const cardScale = useMemo(() => Math.max(0.66, Math.min(1, cardWidth / 440)), [cardWidth]);
+  const sc = useCallback((value: number) => Math.round(value * cardScale * 10) / 10, [cardScale]);
   const captureSize = design.cardFormat === 'portrait'
-    ? { width: 1080, height: 1440 }
-    : { width: 1080, height: 1920 };
+    ? { width: 1620, height: 2160 }
+    : { width: 1620, height: 2880 };
   const displayNameForCard = design.customName.trim() || (displayName === 'Invitado' ? 'Jhyanx' : displayName);
   const topPulseColor = colorPulse.interpolate({
     inputRange: [0, 1, 2, 3, 4],
@@ -185,10 +330,20 @@ export function ListeningSummaryModal({
     () => Array.from(new Set([accentColor, ...NEON_COVER_PALETTES.flat()])),
     [accentColor]
   );
+  const markImageFailed = useCallback((uri?: string | null) => {
+    if (!uri) return;
+    setFailedImageUris((current) => (current[uri] ? current : { ...current, [uri]: true }));
+  }, []);
+  const pickWorkingImageUri = useCallback((...candidates: Array<string | undefined | null>) => {
+    for (const candidate of candidates) {
+      if (candidate && !failedImageUris[candidate]) return candidate;
+    }
+    return undefined;
+  }, [failedImageUris]);
   const topArtist = summary.topArtists[0];
   const topArtistImage = topArtist
-    ? artistAvatars[topArtist.name.toLocaleLowerCase()] || topArtist.imageUri || primaryTrack?.imageUri
-    : primaryTrack?.imageUri;
+    ? pickWorkingImageUri(artistAvatars[topArtist.name.toLocaleLowerCase()], topArtist.imageUri, primaryTrack?.imageUri)
+    : pickWorkingImageUri(primaryTrack?.imageUri);
 
   const updateDesign = (patch: Partial<SummaryDesignPreferences>) =>
     setDesign((current) => ({ ...current, ...patch }));
@@ -240,6 +395,14 @@ export function ListeningSummaryModal({
   );
 
   const durationText = (milliseconds: number) => formatListenedTime(milliseconds, design.timeFormat);
+  const artistListeningText = (milliseconds: number) => {
+    const formattedTime = durationText(milliseconds);
+    if (design.timeFormat === 'minutes') {
+      const minutes = Math.floor(Math.max(0, milliseconds) / 60_000);
+      return `${formattedTime} ${minutes === 1 ? 'minuto' : 'minutos'}`;
+    }
+    return formattedTime;
+  };
   const playCountText = (count: number) => `${count} ${count === 1 ? 'vez' : 'veces'}`;
 
   useEffect(() => {
@@ -253,7 +416,7 @@ export function ListeningSummaryModal({
             setDesign({
               ...DEFAULT_SUMMARY_DESIGN,
               ...saved,
-              cardFormat: saved.cardFormat === 'portrait' ? 'portrait' : 'story',
+              cardFormat: saved.cardFormat === 'story' ? 'story' : 'portrait',
               timeFormat: saved.timeFormat === 'hours' ? 'hours' : 'minutes',
               topPosition: Number.isFinite(saved.topPosition) ? Math.max(0, Math.min(100, saved.topPosition!)) : DEFAULT_SUMMARY_DESIGN.topPosition,
               middlePosition: Number.isFinite(saved.middlePosition) ? Math.max(0, Math.min(100, saved.middlePosition!)) : DEFAULT_SUMMARY_DESIGN.middlePosition,
@@ -301,8 +464,8 @@ export function ListeningSummaryModal({
     setLoading(true);
     setSyncMessage('');
     try {
-      const accountId = isYouTubeSummary ? googleProfile?.id : undefined;
-      let storedSessions = await loadListeningSessions(source, accountId);
+      const accountId = googleProfile?.id;
+      let storedSessions = await loadListeningSessions(source, isYouTubeSummary ? accountId : undefined);
       if (isYouTubeSummary && accountId) {
         const guestSessions = await loadListeningSessions('youtube', 'guest');
         if (guestSessions.length > 0) {
@@ -312,25 +475,20 @@ export function ListeningSummaryModal({
       }
       setSummaryNow(Date.now());
       setSessions(storedSessions);
-      if (isYouTubeSummary && accountId) {
-        const scopeGranted = await AsyncStorage.getItem(`${DRIVE_SCOPE_GRANTED_PREFIX}${accountId}`);
-        if (scopeGranted === '1') {
-          const token = await getValidGoogleAccessToken();
-          if (token) {
-            try {
-              const synced = await syncYouTubeListeningSummary(token, storedSessions);
-              await saveListeningSessions('youtube', accountId, synced);
-              storedSessions = synced;
-              setSessions(synced);
-              setSyncMessage('Sincronizado con tu cuenta de Google');
-            } catch (error) {
-              setSyncMessage(error instanceof Error ? error.message : 'No se pudo sincronizar ahora.');
-            }
-          } else {
-            setSyncMessage('Inicia sesión de nuevo para sincronizar el resumen.');
+      if (accountId) {
+        const token = await getValidGoogleAccessToken();
+        if (token && (isYouTubeSummary || Platform.OS !== 'web')) {
+          try {
+            storedSessions = await syncAccountListeningSessions(token, accountId, source, storedSessions);
+            setSessions(storedSessions);
+            setSyncMessage('Sincronizado con tu cuenta de Google');
+          } catch (error) {
+            setSyncMessage(error instanceof Error ? error.message : 'No se pudo sincronizar ahora.');
           }
+        } else if (!token) {
+          setSyncMessage('Inicia sesión de nuevo para sincronizar el resumen.');
         } else {
-          setSyncMessage('Concede acceso una vez para sincronizar este resumen con tu cuenta.');
+          setSyncMessage('El resumen de música local se sincroniza desde la app.');
         }
       }
     } catch {
@@ -343,7 +501,7 @@ export function ListeningSummaryModal({
 
   useEffect(() => {
     if (!visible) return;
-    setPeriod('month');
+    setPeriod('all');
     void loadSummary();
   }, [loadSummary, visible]);
 
@@ -367,10 +525,15 @@ export function ListeningSummaryModal({
   useEffect(() => {
     if (!visible || needsYouTubeLogin || topArtistNames.length === 0) return;
     let active = true;
+    const toNormalizedKey = (value: string) =>
+      normalizeListeningArtist(value)
+        .toLocaleLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]/g, '');
+
     const loadAvatars = async () => {
       try {
-        const token = await getValidGoogleAccessToken();
-        if (!token) return;
         const artists = topArtistNames;
         const cacheRaw = await AsyncStorage.getItem(ARTIST_AVATAR_CACHE_KEY);
         let cache: Record<string, string> = {};
@@ -383,38 +546,63 @@ export function ListeningSummaryModal({
           cache = {};
         }
 
+        const subscriptionAvatars = new Map<string, string>();
+        for (const sub of youtubeSubscriptions) {
+          if (!sub.thumbnailUrl) continue;
+          const subKey = toNormalizedKey(sub.title);
+          if (subKey && !subscriptionAvatars.has(subKey)) {
+            subscriptionAvatars.set(subKey, sub.thumbnailUrl);
+          }
+        }
+
+        const token = await getValidGoogleAccessToken().catch(() => null);
         const artistNamesInSession = (session: ListeningSessionRecord) =>
           normalizeListeningArtists(session.artist, session.title).map((name) => name.toLocaleLowerCase());
-        const channelIds = Array.from(new Set(
-          sessions
-            .filter((session) => {
-              const names = artistNamesInSession(session);
-              return names.length === 1 && artists.some((artist) => artist.toLocaleLowerCase() === names[0]);
-            })
-            .map((session) => session.channelId || '')
-            .filter(Boolean)
-        ));
-        const channelPhotos: Record<string, string> = channelIds.length > 0
+        const channelIds = token
+          ? Array.from(new Set(
+              sessions
+                .filter((session) => {
+                  const names = artistNamesInSession(session);
+                  return names.length === 1 && artists.some((artist) => artist.toLocaleLowerCase() === names[0]);
+                })
+                .map((session) => session.channelId || '')
+                .filter(Boolean)
+            ))
+          : [];
+        const channelPhotos: Record<string, string> = token && channelIds.length > 0
           ? await fetchYouTubeChannelAvatars(token, channelIds).catch(() => ({} as Record<string, string>))
           : {};
+
         const next: Record<string, string> = {};
         for (const artistName of artists) {
           const key = artistName.toLocaleLowerCase();
+          const normKey = toNormalizedKey(artistName);
           const matchingSession = sessions.find(
             (session) => {
               const names = artistNamesInSession(session);
               return names.length === 1 && names[0] === key && Boolean(session.channelId);
             }
           );
-          const cached = cache[key];
           let photo = matchingSession?.channelId ? channelPhotos[matchingSession.channelId] : undefined;
-          if (!photo && cached) photo = cached;
-          if (!photo) {
+          if (!photo && normKey) {
+            photo = subscriptionAvatars.get(normKey);
+            if (!photo && normKey.length >= 5) {
+              for (const [subKey, subPhoto] of subscriptionAvatars.entries()) {
+                if (subKey.length >= 5 && (subKey.startsWith(normKey) || normKey.startsWith(subKey))) {
+                  photo = subPhoto;
+                  break;
+                }
+              }
+            }
+          }
+          if (!photo) photo = cache[key] || (normKey ? cache[normKey] : undefined);
+          if (!photo && token) {
             photo = await searchYouTubeArtistChannelAvatar(token, artistName).catch(() => null) || undefined;
           }
           if (photo) {
             next[key] = photo;
             cache[key] = photo;
+            if (normKey) cache[normKey] = photo;
           }
         }
         if (!active) return;
@@ -426,7 +614,7 @@ export function ListeningSummaryModal({
     };
     void loadAvatars();
     return () => { active = false; };
-  }, [getValidGoogleAccessToken, needsYouTubeLogin, sessions, topArtistNames, visible]);
+  }, [getValidGoogleAccessToken, needsYouTubeLogin, sessions, topArtistNames, visible, youtubeSubscriptions]);
 
   const syncWithGoogle = useCallback(async () => {
     const accountId = googleProfile?.id;
@@ -434,15 +622,25 @@ export function ListeningSummaryModal({
     setSyncing(true);
     setSyncMessage('Conectando el resumen a tu cuenta…');
     try {
+      if (!isYouTubeSummary && Platform.OS === 'web') {
+        setSyncMessage('El resumen de música local se sincroniza desde la app.');
+        return;
+      }
       const token = await requestYouTubeSummarySyncAccess();
       if (!token) {
         setSyncMessage('No se concedió el permiso de sincronización. Puedes volver a intentarlo.');
         return;
       }
-      const latestLocal = await loadListeningSessions('youtube', accountId);
-      const synced = await syncYouTubeListeningSummary(token, latestLocal);
-      await saveListeningSessions('youtube', accountId, synced);
-      await AsyncStorage.setItem(`${DRIVE_SCOPE_GRANTED_PREFIX}${accountId}`, '1');
+      let latestLocal = await loadListeningSessions(source, isYouTubeSummary ? accountId : undefined);
+      try {
+        const legacy = isYouTubeSummary
+          ? await readYouTubeListeningSummary(token)
+          : await readLocalListeningSummary(token);
+        latestLocal = mergeListeningSessions(latestLocal, legacy);
+      } catch {
+        // Keep current records and finish with account sync if Drive import is unavailable.
+      }
+      const synced = await syncAccountListeningSessions(token, accountId, source, latestLocal);
       setSessions(synced);
       setSyncMessage('Sincronizado con tu cuenta de Google');
     } catch (error) {
@@ -450,10 +648,40 @@ export function ListeningSummaryModal({
     } finally {
       setSyncing(false);
     }
-  }, [googleProfile?.id, requestYouTubeSummarySyncAccess, syncing]);
+  }, [googleProfile?.id, isYouTubeSummary, requestYouTubeSummarySyncAccess, source, syncing]);
+
+  const confirmAndResetSummary = useCallback(async () => {
+    if (resetting) return;
+    setResetting(true);
+    setSyncMessage('Reiniciando tu resumen…');
+    try {
+      const accountId = googleProfile?.id;
+      const scopedAccountId = isYouTubeSummary ? accountId : undefined;
+      await saveListeningSessions(source, scopedAccountId, []);
+      if (accountId && (isYouTubeSummary || Platform.OS !== 'web')) {
+        const token = await getValidGoogleAccessToken() || await requestYouTubeSummarySyncAccess();
+        if (!token) {
+          setSyncMessage('Se reinició en este dispositivo. Inicia sesión para sincronizar el reinicio.');
+          setSessions([]);
+          setConfirmResetOpen(false);
+          return;
+        }
+        await resetAccountListeningSummary(token, accountId, source, Date.now());
+        setSyncMessage('Resumen reiniciado y sincronizado.');
+      } else {
+        setSyncMessage('Resumen reiniciado en este dispositivo.');
+      }
+      setSessions([]);
+      setConfirmResetOpen(false);
+    } catch (error) {
+      setSyncMessage(error instanceof Error ? error.message : 'No se pudo reiniciar el resumen.');
+    } finally {
+      setResetting(false);
+    }
+  }, [getValidGoogleAccessToken, googleProfile?.id, isYouTubeSummary, requestYouTubeSummarySyncAccess, resetting, source]);
 
   const saveSummaryImage = useCallback(async () => {
-    if (!summaryCardRef.current || imageSaving) return;
+    if ((!summaryCardRef.current && !(Platform.OS === 'web' && webCaptureRef.current)) || imageSaving) return;
     setImageSaving(true);
     setIsCapturing(true);
     if (isEditingName) {
@@ -462,13 +690,13 @@ export function ListeningSummaryModal({
     }
     try {
       await new Promise<void>((resolve) => setTimeout(resolve, 120));
-      const imageUri = await summaryCardRef.current.capture();
       if (Platform.OS === 'web') {
-        const anchor = document.createElement('a');
-        anchor.href = imageUri;
-        anchor.download = 'mi-resumen-jhyanx.png';
-        anchor.click();
+        const hostElement = webCaptureRef.current as unknown as HTMLElement | null;
+        if (!hostElement) throw new Error('No se encontró la tarjeta para exportar.');
+        const imageBlob = await captureWebSummaryBlob(hostElement);
+        await downloadSummaryBlobInBrowser(imageBlob, 'mi-resumen-jhyanx.png');
       } else {
+        const imageUri = await summaryCardRef.current!.capture();
         const permission = await requestPermissionsAsync(true, ['photo']);
         if (!permission.granted) {
           Alert.alert('Permiso necesario', 'Permite guardar fotos para descargar tu resumen.');
@@ -512,8 +740,8 @@ export function ListeningSummaryModal({
             <>
               <View style={styles.periodRow}>
                 {([
-                  ['month', 'Mi último mes'],
                   ['all', 'Todo el tiempo'],
+                  ['month', 'Mi último mes'],
                 ] as const).map(([value, label]) => (
                   <TouchableOpacity
                     key={value}
@@ -527,10 +755,10 @@ export function ListeningSummaryModal({
                 ))}
               </View>
 
-              {isYouTubeSummary ? (
+              {googleProfile?.id ? (
                 <View style={styles.syncRow}>
                   <Text style={[styles.syncText, syncMessage.includes('No se pudo') || syncMessage.includes('no autorizó') ? styles.syncError : null]} numberOfLines={2}>
-                    {syncMessage || 'Este resumen se sincroniza con la cuenta conectada.'}
+                    {syncMessage || 'Este resumen se sincroniza con tu cuenta de Google.'}
                   </Text>
                   <TouchableOpacity style={[styles.syncButton, { borderColor: `${accentColor}70` }]} onPress={() => void syncWithGoogle()} disabled={syncing}>
                     {syncing ? <ActivityIndicator size="small" color={accentColor} /> : <Ionicons name="sync-outline" size={16} color={accentColor} />}
@@ -546,25 +774,61 @@ export function ListeningSummaryModal({
                     <Text style={styles.loadingText}>Cargando tu resumen…</Text>
                   </View>
                 ) : (
-                  <ViewShot
-                    ref={summaryCardRef}
-                    style={[styles.summaryCard, { aspectRatio: cardAspectRatio }]}
-                    options={{ ...captureSize, format: 'png', quality: 1, result: Platform.OS === 'web' ? 'data-uri' : 'tmpfile' }}
+                  <View
+                    ref={webCaptureRef}
+                    style={styles.webCaptureWrap}
+                    onLayout={(event) => {
+                      const nextWidth = event.nativeEvent.layout.width;
+                      if (nextWidth > 0 && Math.abs(nextWidth - cardWidth) > 1) {
+                        setCardWidth(nextWidth);
+                      }
+                    }}
                   >
-                    <LinearGradient
-                      colors={[palette[0], palette[1], palette[2], '#100911']}
-                      locations={[0, 0.48, 0.82, 1]}
-                      style={StyleSheet.absoluteFill}
-                    />
-                    {!isCapturing ? (
-                      <>
-                        <Animated.View pointerEvents="none" style={[styles.colorPulseWash, { backgroundColor: topPulseColor, opacity: 0.12 }]} />
-                        <Animated.View pointerEvents="none" style={[styles.colorPulseWashMiddle, { backgroundColor: middlePulseColor, opacity: 0.10 }]} />
-                        <Animated.View pointerEvents="none" style={[styles.colorPulseWashBottom, { backgroundColor: bottomPulseColor, opacity: 0.12 }]} />
-                      </>
-                    ) : null}
-                    <View style={[styles.summaryContent, isCompactCard && styles.portraitSummaryContent]}>
-                      <View style={styles.summaryTopBlock}>
+                    <ViewShot
+                      ref={summaryCardRef}
+                      style={[
+                        styles.summaryCard,
+                        { aspectRatio: cardAspectRatio },
+                        isCapturing && styles.summaryCardCapturing,
+                      ]}
+                      options={{ ...captureSize, format: 'png', quality: 1, result: Platform.OS === 'web' ? 'data-uri' : 'tmpfile' }}
+                    >
+                    <View pointerEvents="none" style={styles.summaryGlowFrameOuter}>
+                      <LinearGradient
+                        colors={[`${rimPalette[0]}C8`, `${rimPalette[1]}B0`, `${rimPalette[2]}C8`, `${rimPalette[2]}90`]}
+                        locations={[0, 0.48, 0.82, 1]}
+                        style={StyleSheet.absoluteFill}
+                      />
+                      <View style={styles.summaryInnerSurface}>
+                        <LinearGradient
+                          colors={[palette[0], palette[1], palette[2], '#100911']}
+                          locations={[0, 0.48, 0.82, 1]}
+                          style={StyleSheet.absoluteFill}
+                        />
+                        {Platform.OS === 'web' ? (
+                          <View
+                            pointerEvents="none"
+                            style={[
+                              styles.summaryInnerGlowOverlay,
+                              {
+                                boxShadow: `inset 0 0 6px ${rimPalette[0]}B0, inset 0 0 18px ${rimPalette[1]}70, inset 0 0 38px ${rimPalette[2]}44`,
+                              } as any,
+                            ]}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                    <View
+                      style={[
+                        styles.summaryContent,
+                        {
+                          paddingHorizontal: sc(isCompactCard ? 16 : 20),
+                          paddingTop: sc(isCompactCard ? 13 : 18),
+                          paddingBottom: sc(isCompactCard ? 11 : 15),
+                        },
+                      ]}
+                    >
+                      <View style={[styles.summaryTopBlock, { gap: sc(isCompactCard ? 2 : 4) }]}>
                         <View style={styles.summaryTopline}>
                           <View style={styles.nameArea}>
                             {isEditingName ? (
@@ -586,7 +850,15 @@ export function ListeningSummaryModal({
                               </>
                             ) : (
                               <>
-                                <NativeText style={[styles.brandName, isCompactCard && styles.portraitBrandName]} numberOfLines={1}>{displayNameForCard}</NativeText>
+                                <NativeText
+                                  style={[
+                                    styles.brandName,
+                                    { fontSize: sc(isCompactCard ? 23 : 32) },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {displayNameForCard}
+                                </NativeText>
                                 {!isCapturing ? (
                                   <TouchableOpacity
                                     onPress={() => { setNameDraft(displayNameForCard); setIsEditingName(true); }}
@@ -599,102 +871,397 @@ export function ListeningSummaryModal({
                               </>
                             )}
                           </View>
-                          <View style={[styles.summaryBadge, { backgroundColor: `${accentColor}20`, borderColor: `${accentColor}90` }]}>
-                            <NativeText style={[styles.summaryBadgeText, { color: accentColor }]}>MI RESUMEN</NativeText>
+                          <View
+                            style={[
+                              styles.summaryBadge,
+                              {
+                                backgroundColor: `${accentColor}20`,
+                                borderColor: `${accentColor}90`,
+                                paddingHorizontal: sc(isCompactCard ? 10 : 12),
+                                paddingVertical: sc(isCompactCard ? 4.5 : 6),
+                              },
+                            ]}
+                          >
+                            <NativeText style={[styles.summaryBadgeText, { color: accentColor, fontSize: sc(isCompactCard ? 10 : 11) }]}>MI RESUMEN</NativeText>
                           </View>
                         </View>
                         <View style={styles.totalTimeBlock}>
-                          <NativeText style={[styles.totalTimeValue, { color: accentColor }, isCompactCard && styles.portraitTotalTime]}>
+                          <NativeText
+                            style={[
+                              styles.totalTimeValue,
+                              {
+                                color: accentColor,
+                                fontSize: sc(isCompactCard ? 18 : 24),
+                                lineHeight: sc(isCompactCard ? 21 : 27),
+                              },
+                              isCompactCard && { fontWeight: '900' },
+                            ]}
+                          >
                             {durationText(summary.totalListenedMs)}{design.timeFormat === 'minutes' ? ' MINUTOS' : ''}
                           </NativeText>
-                          <NativeText style={[styles.totalTimeLabel, isCompactCard && styles.portraitSmallLabel]}>{design.timeFormat === 'minutes' ? 'MINUTOS TOTALES ESCUCHADOS' : 'TIEMPO TOTAL ESCUCHADO'}</NativeText>
+                          <NativeText
+                            style={[
+                              styles.totalTimeLabel,
+                              { fontSize: sc(isCompactCard ? 9.5 : 11.5) },
+                              isCompactCard && styles.portraitSmallLabel,
+                            ]}
+                          >
+                            {design.timeFormat === 'minutes' ? 'MINUTOS TOTALES ESCUCHADOS' : 'TIEMPO TOTAL ESCUCHADO'}
+                          </NativeText>
                         </View>
                       </View>
 
-                      <View style={[styles.divider, isCompactCard && styles.portraitDivider]} />
+                      <View style={[styles.divider, { marginVertical: sc(isCompactCard ? 2 : 3) }]} />
                       <View style={styles.featuredBlock}>
-                        <NativeText style={[styles.sectionEyebrow, isCompactCard && styles.portraitEyebrow]}>TU ARTISTA MÁS ESCUCHADO</NativeText>
-                        <View style={[styles.featuredArtistRow, isCompactCard && styles.compactFeaturedArtist]}>
+                        <NativeText
+                          style={[
+                            styles.sectionEyebrow,
+                            {
+                              fontSize: sc(isCompactCard ? 10.5 : 14.5),
+                              marginBottom: sc(isCompactCard ? 4 : 7),
+                            },
+                            isCompactCard && styles.portraitTallEyebrow,
+                          ]}
+                        >
+                          TU ARTISTA MÁS ESCUCHADO
+                        </NativeText>
+                        <View style={[styles.featuredArtistRow, { gap: sc(isCompactCard ? 11 : 13) }]}>
                           {topArtistImage ? (
-                            <Image source={{ uri: topArtistImage }} style={[styles.featuredImage, isCompactCard && styles.compactFeaturedImage, { borderColor: `${accentColor}B0` }]} resizeMode="cover" />
+                            <View
+                              style={[
+                                styles.featuredImage,
+                                {
+                                  width: sc(isCompactCard ? 74 : 94),
+                                  height: sc(isCompactCard ? 74 : 94),
+                                  borderRadius: sc(isCompactCard ? 13 : 16),
+                                  borderColor: `${accentColor}B0`,
+                                  overflow: 'hidden',
+                                },
+                              ]}
+                            >
+                              <SummaryImage uri={topArtistImage} style={styles.fillImage} onError={() => markImageFailed(topArtistImage)} />
+                            </View>
                           ) : (
-                            <View style={[styles.featuredImage, isCompactCard && styles.compactFeaturedImage, styles.imageFallback, { borderColor: `${accentColor}B0` }]}>
-                              <Ionicons name="person" size={isCompactCard ? 28 : 38} color="#FFFFFF" />
+                            <View
+                              style={[
+                                styles.featuredImage,
+                                styles.imageFallback,
+                                {
+                                  width: sc(isCompactCard ? 74 : 94),
+                                  height: sc(isCompactCard ? 74 : 94),
+                                  borderRadius: sc(isCompactCard ? 13 : 16),
+                                  borderColor: `${accentColor}B0`,
+                                },
+                              ]}
+                            >
+                              <Ionicons name="person" size={sc(isCompactCard ? 26 : 36)} color="#FFFFFF" />
                             </View>
                           )}
                           <View style={styles.featuredCopy}>
-                            <NativeText style={[styles.featuredArtistName, isCompactCard && styles.portraitFeatureName]} numberOfLines={2}>{topArtist?.name || 'Aún sin datos'}</NativeText>
-                            <NativeText style={[styles.featuredMinutes, { color: accentColor }, isCompactCard && styles.portraitMinutes]}>{durationText(topArtist?.listenedMs || 0)}</NativeText>
-                            <NativeText style={[styles.featuredMinutesLabel, isCompactCard && styles.portraitDurationLabel]}>{design.timeFormat === 'minutes' ? 'MINUTOS ESCUCHADOS' : 'TIEMPO ESCUCHADO'}</NativeText>
+                            <NativeText
+                              style={[
+                                styles.featuredArtistName,
+                                { fontSize: sc(isCompactCard ? 20 : 24) },
+                                isCompactCard && { fontWeight: '900', marginBottom: 1 },
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {topArtist?.name || 'Aún sin datos'}
+                            </NativeText>
+                            <NativeText
+                              style={[
+                                styles.featuredMinutes,
+                                {
+                                  color: accentColor,
+                                  fontSize: sc(isCompactCard ? 24 : 28),
+                                  lineHeight: sc(isCompactCard ? 27 : 31),
+                                },
+                                isCompactCard && { fontWeight: '900' },
+                              ]}
+                            >
+                              {durationText(topArtist?.listenedMs || 0)}
+                            </NativeText>
+                            <NativeText
+                              style={[
+                                styles.featuredMinutesLabel,
+                                { fontSize: sc(isCompactCard ? 9 : 10.5) },
+                                isCompactCard && { fontWeight: '700', marginTop: 1, letterSpacing: 0 },
+                              ]}
+                            >
+                              {design.timeFormat === 'minutes' ? 'MINUTOS ESCUCHADOS' : 'TIEMPO ESCUCHADO'}
+                            </NativeText>
                           </View>
                         </View>
                       </View>
 
-                      <View style={[styles.divider, isCompactCard && styles.portraitDivider]} />
-                      <View style={[styles.summaryColumns, isCompactCard && styles.compactSummaryColumns]}>
-                        <View style={styles.summaryColumn}>
-                          <NativeText style={[styles.columnTitle, isCompactCard && styles.portraitColumnTitle]}>TUS 5 ARTISTAS MÁS ESCUCHADOS</NativeText>
+                      <View style={[styles.divider, { marginVertical: sc(isCompactCard ? 2 : 3) }]} />
+                      <View style={[styles.summaryColumns, { gap: sc(isCompactCard ? 8 : 10) }]}>
+                        <View style={[styles.summaryColumn, { gap: sc(isCompactCard ? 4 : 6) }]}>
+                          <NativeText
+                            style={[
+                              styles.columnTitle,
+                              isCompactCard
+                                ? [styles.portraitColumnTitle, { fontSize: sc(9.2), lineHeight: sc(12), minHeight: sc(24), marginBottom: sc(1) }]
+                                : { fontSize: sc(12), lineHeight: sc(15), minHeight: sc(30), marginBottom: sc(2) },
+                            ]}
+                          >
+                            TUS 5 ARTISTAS MÁS ESCUCHADOS
+                          </NativeText>
                           {summary.topArtists.length > 0 ? summary.topArtists.map((artist, index) => {
-                            const image = artistAvatars[artist.name.toLocaleLowerCase()] || artist.imageUri;
+                            const image = pickWorkingImageUri(artistAvatars[artist.name.toLocaleLowerCase()], artist.imageUri);
                             return (
-                              <View key={`${artist.name}-${index}`} style={[styles.summaryListRow, isCompactCard && styles.compactSummaryListRow]}>
-                                <View style={[styles.artistAvatarFrame, isCompactCard && styles.compactAvatarFrame, { borderColor: artistFrameColors[(artistFramePhase + index) % artistFrameColors.length] }]}>
-                                  {image ? <Image source={{ uri: image }} style={styles.artistAvatarImage} resizeMode="cover" /> : <Ionicons name="person" size={12} color="#FFFFFF" />}
+                              <View
+                                key={`${artist.name}-${index}`}
+                                style={[
+                                  styles.summaryListRow,
+                                  { minHeight: sc(isCompactCard ? 25 : 34), gap: sc(isCompactCard ? 6 : 7) },
+                                ]}
+                              >
+                                <View
+                                  style={[
+                                    styles.artistAvatarFrame,
+                                    {
+                                      width: sc(isCompactCard ? 24 : 32),
+                                      height: sc(isCompactCard ? 24 : 32),
+                                      borderRadius: sc(isCompactCard ? 6 : 7),
+                                      borderColor: artistFrameColors[(artistFramePhase + index) % artistFrameColors.length],
+                                    },
+                                  ]}
+                                >
+                                  {image ? <SummaryImage uri={image} style={styles.artistAvatarImage} onError={() => markImageFailed(image)} /> : <Ionicons name="person" size={sc(11)} color="#FFFFFF" />}
                                 </View>
-                                <NativeText style={[styles.summaryListName, isCompactCard && styles.portraitSummaryListName]} numberOfLines={1}>{artist.name}</NativeText>
-                                <NativeText style={[styles.summaryListMeta, isCompactCard && styles.portraitSummaryMeta]} numberOfLines={1}>{durationText(artist.listenedMs)}{design.timeFormat === 'minutes' ? ' min' : ''}</NativeText>
+                                <View style={[styles.summaryInlineTextRow, { gap: sc(isCompactCard ? 4 : 5) }]}>
+                                  <NativeText
+                                    style={[
+                                      styles.summaryListName,
+                                      { fontSize: sc(isCompactCard ? 10 : 12), lineHeight: sc(isCompactCard ? 12 : 14) },
+                                      isCompactCard && { fontWeight: '700' },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {artist.name}
+                                  </NativeText>
+                                  <View style={[styles.summaryInlineMetaBox, isCompactCard && styles.portraitSummaryInlineMetaBox]}>
+                                    <NativeText
+                                      allowFontScaling={false}
+                                      numberOfLines={1}
+                                      style={[
+                                        styles.summaryListMeta,
+                                        styles.summaryInlineMeta,
+                                        { fontSize: sc(isCompactCard ? 8.8 : 10), lineHeight: sc(isCompactCard ? 11 : 12.5) },
+                                        isCompactCard && styles.portraitSummaryInlineMeta,
+                                      ]}
+                                    >
+                                      {isCompactCard ? `• ${artistListeningText(artist.listenedMs)}` : artistListeningText(artist.listenedMs)}
+                                    </NativeText>
+                                  </View>
+                                </View>
                               </View>
                             );
                           }) : <NativeText style={styles.emptyCardText}>Aún sin datos</NativeText>}
                         </View>
                         <View style={styles.columnDivider} />
-                        <View style={styles.summaryColumn}>
-                          <NativeText style={[styles.columnTitle, isCompactCard && styles.portraitColumnTitle]}>TUS 5 CANCIONES MÁS ESCUCHADAS</NativeText>
-                          {summary.topTracks.length > 0 ? summary.topTracks.map((track, index) => (
-                            <View key={`${track.id}-${index}`} style={[styles.summaryListRow, isCompactCard && styles.compactSummaryListRow]}>
-                              <View style={[styles.artistAvatarFrame, isCompactCard && styles.compactAvatarFrame, { borderColor: artistFrameColors[(artistFramePhase + index + 2) % artistFrameColors.length] }]}>
-                                {track.imageUri ? <Image source={{ uri: track.imageUri }} style={styles.artistAvatarImage} resizeMode="cover" /> : <Ionicons name="musical-notes" size={12} color="#FFFFFF" />}
+                        <View style={[styles.summaryColumn, { gap: sc(isCompactCard ? 4 : 6) }]}>
+                          <NativeText
+                            style={[
+                              styles.columnTitle,
+                              isCompactCard
+                                ? [styles.portraitColumnTitle, { fontSize: sc(9.2), lineHeight: sc(12), minHeight: sc(24), marginBottom: sc(1) }]
+                                : { fontSize: sc(12), lineHeight: sc(15), minHeight: sc(30), marginBottom: sc(2) },
+                            ]}
+                          >
+                            TUS 5 CANCIONES MÁS ESCUCHADAS
+                          </NativeText>
+                          {summary.topTracks.length > 0 ? summary.topTracks.map((track, index) => {
+                            const trackImage = pickWorkingImageUri(track.imageUri);
+                            return (
+                            <View
+                              key={`${track.id}-${index}`}
+                              style={[
+                                styles.summaryListRow,
+                                { minHeight: sc(isCompactCard ? 25 : 34), gap: sc(isCompactCard ? 6 : 7) },
+                              ]}
+                            >
+                              <View
+                                style={[
+                                  styles.artistAvatarFrame,
+                                  {
+                                    width: sc(isCompactCard ? 24 : 32),
+                                    height: sc(isCompactCard ? 24 : 32),
+                                    borderRadius: sc(isCompactCard ? 6 : 7),
+                                    borderColor: artistFrameColors[(artistFramePhase + index + 2) % artistFrameColors.length],
+                                  },
+                                ]}
+                              >
+                                {trackImage ? <SummaryImage uri={trackImage} style={styles.artistAvatarImage} onError={() => markImageFailed(trackImage)} /> : <Ionicons name="musical-notes" size={sc(11)} color="#FFFFFF" />}
                               </View>
                               <View style={styles.summaryTrackNameWrap}>
-                                <NativeText style={[styles.summaryListName, isCompactCard && styles.portraitSummaryListName]} numberOfLines={1}>{track.title}</NativeText>
-                                <NativeText style={[styles.summaryListMeta, isCompactCard && styles.portraitSummaryMeta]} numberOfLines={1}>{track.artist}</NativeText>
+                                <View style={[styles.summaryInlineTextRow, { gap: sc(isCompactCard ? 4 : 5) }]}>
+                                  <NativeText
+                                    style={[
+                                      styles.summaryListName,
+                                      { fontSize: sc(isCompactCard ? 10 : 12), lineHeight: sc(isCompactCard ? 12 : 14) },
+                                      isCompactCard && { fontWeight: '700' },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {cleanSummaryTrackTitle(track.title, track.artist)}
+                                  </NativeText>
+                                  <View style={[styles.summaryInlineMetaBox, isCompactCard && styles.portraitSummaryInlineMetaBox]}>
+                                    <NativeText
+                                      allowFontScaling={false}
+                                      numberOfLines={1}
+                                      style={[
+                                        styles.summaryListMeta,
+                                        styles.summaryInlineMeta,
+                                        { fontSize: sc(isCompactCard ? 8.8 : 10), lineHeight: sc(isCompactCard ? 11 : 12.5) },
+                                        isCompactCard && styles.portraitSummaryInlineMeta,
+                                      ]}
+                                    >
+                                      {isCompactCard ? `• ${playCountText(track.playCount)}` : playCountText(track.playCount)}
+                                    </NativeText>
+                                  </View>
+                                </View>
+                                <NativeText
+                                  style={[
+                                    styles.summaryListMeta,
+                                    { fontSize: sc(isCompactCard ? 8.5 : 10), lineHeight: sc(isCompactCard ? 10.5 : 12.5) },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {track.artist}
+                                </NativeText>
                               </View>
-                              <NativeText style={[styles.summaryListMeta, styles.playCountLabel, isCompactCard && styles.portraitSummaryMeta]} numberOfLines={1}>{playCountText(track.playCount)}</NativeText>
                             </View>
-                          )) : <NativeText style={styles.emptyCardText}>Aún sin datos</NativeText>}
+                            );
+                          }) : <NativeText style={styles.emptyCardText}>Aún sin datos</NativeText>}
                         </View>
                       </View>
 
-                      <View style={[styles.divider, isCompactCard && styles.portraitDivider]} />
+                      <View style={[styles.divider, { marginVertical: sc(isCompactCard ? 2 : 3) }]} />
                       <View style={styles.featuredBlock}>
-                        <NativeText style={[styles.sectionEyebrow, isCompactCard && styles.portraitEyebrow]}>TU CANCIÓN MÁS ESCUCHADA</NativeText>
+                        <NativeText
+                          style={[
+                            styles.sectionEyebrow,
+                            {
+                              fontSize: sc(isCompactCard ? 10.5 : 14.5),
+                              marginBottom: sc(isCompactCard ? 4 : 7),
+                            },
+                            isCompactCard && styles.portraitTallEyebrow,
+                          ]}
+                        >
+                          TU CANCIÓN MÁS ESCUCHADA
+                        </NativeText>
                         {primaryTrack ? (
-                          <View style={[styles.featuredTrackRow, isCompactCard && styles.compactFeaturedTrack]}>
-                            {primaryTrack.imageUri ? (
-                              <Image source={{ uri: primaryTrack.imageUri }} style={[styles.trackImage, isCompactCard && styles.portraitTrackImage, { borderColor: accentColor, borderWidth: 1.5 }]} resizeMode="cover" />
+                          <View style={[styles.featuredTrackRow, { gap: sc(isCompactCard ? 10 : 13) }]}>
+                            {pickWorkingImageUri(primaryTrack.imageUri) ? (
+                              <View
+                                style={[
+                                  styles.trackImage,
+                                  {
+                                    width: sc(isCompactCard ? 60 : 80),
+                                    height: sc(isCompactCard ? 60 : 80),
+                                    borderRadius: sc(isCompactCard ? 11 : 14),
+                                    borderColor: accentColor,
+                                    borderWidth: 1.5,
+                                    overflow: 'hidden',
+                                  },
+                                ]}
+                              >
+                                <SummaryImage uri={pickWorkingImageUri(primaryTrack.imageUri)!} style={styles.fillImage} onError={() => markImageFailed(pickWorkingImageUri(primaryTrack.imageUri))} />
+                              </View>
                             ) : (
-                              <View style={[styles.trackImage, isCompactCard && styles.portraitTrackImage, styles.imageFallback]}>
-                                <Ionicons name={isYouTubeSummary ? 'logo-youtube' : 'musical-notes'} size={28} color="#FFFFFF" />
+                              <View
+                                style={[
+                                  styles.trackImage,
+                                  styles.imageFallback,
+                                  {
+                                    width: sc(isCompactCard ? 60 : 80),
+                                    height: sc(isCompactCard ? 60 : 80),
+                                    borderRadius: sc(isCompactCard ? 11 : 14),
+                                  },
+                                ]}
+                              >
+                                <Ionicons name={isYouTubeSummary ? 'logo-youtube' : 'musical-notes'} size={sc(24)} color="#FFFFFF" />
                               </View>
                             )}
                             <View style={styles.trackCopy}>
-                              <NativeText style={[styles.trackTitle, isCompactCard && styles.portraitTrackTitle]} numberOfLines={2}>{primaryTrack.title}</NativeText>
-                              <NativeText style={[styles.trackArtist, isCompactCard && styles.portraitTrackArtist]} numberOfLines={1}>{primaryTrack.artist || (isYouTubeSummary ? 'YouTube' : 'Biblioteca local')}</NativeText>
-                              <View style={[styles.trackRankBadge, { backgroundColor: `${accentColor}30` }]}>
-                                <NativeText style={[styles.trackRankText, { color: accentColor }]}>CANCIÓN N.º 1</NativeText>
+                              <NativeText
+                                style={[
+                                  styles.trackTitle,
+                                  { fontSize: sc(isCompactCard ? 14 : 16.5), lineHeight: sc(isCompactCard ? 17 : 19.5) },
+                                  isCompactCard && { fontWeight: '800' },
+                                ]}
+                                numberOfLines={2}
+                              >
+                                {cleanSummaryTrackTitle(primaryTrack.title, primaryTrack.artist)}
+                              </NativeText>
+                              <NativeText
+                                style={[
+                                  styles.trackArtist,
+                                  { fontSize: sc(isCompactCard ? 10.5 : 12.5), marginTop: isCompactCard ? 1 : 2 },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {primaryTrack.artist || (isYouTubeSummary ? 'YouTube' : 'Biblioteca local')}
+                              </NativeText>
+                              <View
+                                style={[
+                                  styles.trackRankBadge,
+                                  {
+                                    backgroundColor: `${accentColor}30`,
+                                    paddingHorizontal: sc(isCompactCard ? 8 : 10),
+                                    paddingVertical: sc(isCompactCard ? 3.5 : 4),
+                                    marginTop: sc(isCompactCard ? 4 : 5),
+                                  },
+                                ]}
+                              >
+                                <NativeText style={[styles.trackRankText, { color: accentColor, fontSize: sc(isCompactCard ? 8.5 : 9.5) }]}>CANCIÓN N.º 1</NativeText>
                               </View>
+                            </View>
+                            <View
+                              style={[
+                                styles.brandPill,
+                                {
+                                  backgroundColor: `${accentColor}1E`,
+                                  borderColor: `${accentColor}75`,
+                                  paddingHorizontal: sc(isCompactCard ? 6.5 : 8),
+                                  paddingVertical: sc(isCompactCard ? 3.5 : 4.5),
+                                  gap: sc(isCompactCard ? 4 : 5),
+                                },
+                              ]}
+                            >
+                              <Image
+                                source={APP_BRAND_ICON}
+                                style={{
+                                  width: sc(isCompactCard ? 12 : 15),
+                                  height: sc(isCompactCard ? 12 : 15),
+                                  borderRadius: sc(isCompactCard ? 3 : 4),
+                                }}
+                                resizeMode="cover"
+                              />
+                              <NativeText style={[styles.brandPillText, { color: accentColor, fontSize: sc(isCompactCard ? 7.2 : 8.5) }]}>JHYANX.MP3</NativeText>
                             </View>
                           </View>
                         ) : <NativeText style={styles.emptyCardText}>Aún no hay canciones escuchadas.</NativeText>}
                       </View>
 
-                      <View style={styles.footerBlock}>
-                        <View style={[styles.divider, isCompactCard && styles.portraitDivider]} />
-                        <NativeText style={styles.summaryFooter}>TU MÚSICA, TU HISTORIA · JHYANX.MP3</NativeText>
-                        <NativeText style={styles.periodStamp}>{periodLabel}</NativeText>
+                      <View style={[styles.footerBlock, isCompactCard && styles.portraitFooterBlock]}>
+                        <View style={[styles.divider, { marginVertical: sc(isCompactCard ? 2 : 3) }]} />
+                        <NativeText style={[styles.summaryFooter, { fontSize: sc(isCompactCard ? 9 : 10) }]}>TU MÚSICA, TU HISTORIA · JHYANX.MP3</NativeText>
+                        <NativeText
+                          style={[
+                            styles.periodStamp,
+                            !isCompactCard && styles.storyPeriodStamp,
+                            { fontSize: sc(isCompactCard ? 8.5 : 11.5), marginTop: sc(isCompactCard ? 2 : 4) },
+                          ]}
+                        >
+                          {periodLabel}
+                        </NativeText>
                       </View>
                     </View>
-                  </ViewShot>
+                    </ViewShot>
+                  </View>
                 )}
 
                 {!loading ? (
@@ -776,14 +1343,57 @@ export function ListeningSummaryModal({
                 ) : null}
               </ScrollView>
 
-              <TouchableOpacity style={[styles.downloadButton, { backgroundColor: accentColor }]} onPress={() => void saveSummaryImage()} disabled={loading || imageSaving}>
+              <TouchableOpacity style={[styles.downloadButton, { backgroundColor: accentColor }]} onPress={() => void saveSummaryImage()} disabled={loading || imageSaving || resetting}>
                 {imageSaving ? <ActivityIndicator size="small" color="#061015" /> : <Ionicons name="download-outline" size={18} color="#061015" />}
                 <Text style={styles.downloadButtonText}>{imageSaving ? 'Guardando…' : 'Descargar imagen'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.resetSummaryButton}
+                onPress={() => setConfirmResetOpen(true)}
+                disabled={loading || imageSaving || resetting}
+                accessibilityRole="button"
+                accessibilityLabel="Reiniciar resumen"
+              >
+                <Ionicons name="refresh-outline" size={16} color={COLORS.red} />
+                <Text style={styles.resetSummaryButtonText}>Reiniciar resumen</Text>
               </TouchableOpacity>
             </>
           )}
         </View>
       </View>
+
+      {confirmResetOpen ? (
+        <View style={styles.confirmOverlay}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.confirmTitle}>Reiniciar resumen</Text>
+            <Text style={styles.confirmMessage}>
+              ¿Estás seguro de que quieres reiniciar tu resumen?
+            </Text>
+            <View style={styles.confirmActions}>
+              <TouchableOpacity
+                style={styles.confirmNoButton}
+                onPress={() => setConfirmResetOpen(false)}
+                disabled={resetting}
+                accessibilityRole="button"
+              >
+                <Text style={styles.confirmNoText}>No</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.confirmYesButton}
+                onPress={() => void confirmAndResetSummary()}
+                disabled={resetting}
+                accessibilityRole="button"
+              >
+                {resetting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.confirmYesText}>Sí</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      ) : null}
     </Modal>
   );
 }
@@ -806,79 +1416,114 @@ const styles = StyleSheet.create({
   contentScrollInner: { alignItems: 'center', paddingBottom: 10 },
   loadingPanel: { minHeight: 220, justifyContent: 'center', alignItems: 'center', gap: 12 },
   loadingText: { color: COLORS.textSecondary, fontSize: 13 },
-  summaryCard: { width: '100%', maxWidth: 460, overflow: 'hidden', backgroundColor: '#050507', borderRadius: 22, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
+  webCaptureWrap: { width: '100%', maxWidth: 460 },
+  summaryCard: { width: '100%', maxWidth: 460, overflow: 'hidden', backgroundColor: 'transparent', borderRadius: 24 },
+  summaryCardCapturing: { backgroundColor: '#000000', borderRadius: 0 },
+  summaryGlowFrameOuter: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: 24, overflow: 'hidden' },
+  summaryInnerSurface: { position: 'absolute', top: 1, left: 1, right: 1, bottom: 1, borderRadius: 23, overflow: 'hidden' },
+  summaryInnerGlowOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: 23 },
   colorPulseWash: { position: 'absolute', top: 0, left: 0, right: 0, height: '35%' },
   colorPulseWashMiddle: { position: 'absolute', top: '32%', left: 0, right: 0, height: '36%' },
   colorPulseWashBottom: { position: 'absolute', bottom: 0, left: 0, right: 0, height: '35%' },
-  summaryContent: { flex: 1, paddingHorizontal: 18, paddingVertical: 16, justifyContent: 'space-between' },
-  portraitSummaryContent: { paddingHorizontal: 12, paddingVertical: 10 },
-  summaryTopBlock: { gap: 5 },
+  summaryContent: { flex: 1, paddingHorizontal: 22, paddingTop: 22, paddingBottom: 18, justifyContent: 'space-between', gap: 0 },
+  portraitSummaryContent: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 14, justifyContent: 'space-between', gap: 0 },
+  summaryTopBlock: { gap: 4 },
   summaryTopline: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   nameArea: { flexDirection: 'row', alignItems: 'center', flex: 1, gap: 7, minWidth: 0 },
-  brandName: { color: '#FFFFFF', fontSize: 24, fontWeight: '800', flexShrink: 1, textShadowColor: '#000000', textShadowOffset: { width: 1, height: 1 }, textShadowRadius: 2.5 },
-  portraitBrandName: { fontSize: 18 },
+  brandName: { color: '#FFFFFF', fontSize: 35, fontWeight: '900', fontStyle: 'italic', letterSpacing: 0.5, flexShrink: 1, paddingRight: 4, textShadowColor: '#000000', textShadowOffset: { width: 1.5, height: 1.5 }, textShadowRadius: 3 },
+  portraitBrandName: { fontSize: 25, fontWeight: '900', fontStyle: 'italic', letterSpacing: 0.4, paddingRight: 4, textShadowColor: '#000000', textShadowOffset: { width: 1.5, height: 1.5 }, textShadowRadius: 3 },
   editNameButton: { padding: 4, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.25)' },
   nameInput: { minWidth: 80, flex: 1, color: '#FFFFFF', fontSize: 18, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)', backgroundColor: 'rgba(0,0,0,0.28)' },
-  summaryBadge: { paddingHorizontal: 10, paddingVertical: 6, borderWidth: 1, borderRadius: 20 },
-  summaryBadgeText: { fontSize: 11, fontWeight: '900', letterSpacing: 0.3, textShadowColor: '#000000', textShadowOffset: { width: 0.5, height: 0.5 }, textShadowRadius: 2.5 },
-  totalTimeBlock: { marginTop: 1 },
-  totalTimeValue: { fontSize: 19, lineHeight: 22, fontWeight: '900' },
-  totalTimeLabel: { color: 'rgba(255,255,255,0.78)', fontSize: 10, fontWeight: '700', letterSpacing: 0.2 },
-  portraitTotalTime: { fontSize: 14, lineHeight: 16 },
-  portraitSmallLabel: { fontSize: 7.5 },
-  divider: { height: 1, backgroundColor: 'rgba(255,255,255,0.28)', marginVertical: 8 },
-  compactDivider: { marginVertical: 4 },
-  portraitDivider: { marginVertical: 5 },
-  sectionEyebrow: { color: 'rgba(255,255,255,0.84)', fontSize: 12, fontWeight: '800', letterSpacing: 0.45, marginBottom: 8 },
-  compactEyebrow: { fontSize: 9, marginBottom: 3, letterSpacing: 0.1 },
-  portraitEyebrow: { fontSize: 10, marginBottom: 5, letterSpacing: 0.1 },
-  featuredBlock: { gap: 3 },
-  featuredArtistRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  compactFeaturedArtist: { gap: 8 },
-  featuredImage: { width: 78, height: 78, borderRadius: 16, borderWidth: 1, backgroundColor: 'rgba(0,0,0,0.35)' },
-  compactFeaturedImage: { width: 62, height: 62, borderRadius: 12 },
+  summaryBadge: { paddingHorizontal: 14, paddingVertical: 7, borderWidth: 1, borderRadius: 20 },
+  summaryBadgeText: { fontSize: 12, fontWeight: '700', letterSpacing: 0.4 },
+  totalTimeBlock: { marginTop: 2 },
+  totalTimeValue: { fontSize: 25.5, lineHeight: 29, fontWeight: '700' },
+  totalTimeLabel: { color: 'rgba(255,255,255,0.86)', fontSize: 12.5, fontWeight: '500', letterSpacing: 0.35 },
+  portraitTotalTime: { fontSize: 19, lineHeight: 22, fontWeight: '900' },
+  portraitSmallLabel: { fontSize: 9.9, fontWeight: '700', letterSpacing: 0.2, marginTop: 1, transform: [{ scaleY: 1.15 }] },
+  divider: { height: 1, backgroundColor: 'rgba(255,255,255,0.24)', marginVertical: 4 },
+  compactDivider: { marginVertical: 2 },
+  portraitDivider: { marginVertical: 2 },
+  sectionEyebrow: { color: 'rgba(255,255,255,0.9)', fontSize: 15.5, fontWeight: '500', letterSpacing: 0.55, marginBottom: 9 },
+  compactEyebrow: { fontSize: 10, marginBottom: 4, letterSpacing: 0.1 },
+  portraitEyebrow: { fontSize: 11, fontWeight: '800', marginBottom: 6, letterSpacing: 0.25 },
+  portraitTallEyebrow: { fontSize: 11.5, transform: [{ scaleY: 1.15 }] },
+  featuredBlock: { gap: 2 },
+  featuredArtistRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  compactFeaturedArtist: { gap: 12 },
+  featuredImage: { width: 102, height: 102, borderRadius: 18, borderWidth: 1, backgroundColor: 'rgba(0,0,0,0.35)' },
+  compactFeaturedImage: { width: 88, height: 88, borderRadius: 15 },
+  fillImage: { width: '100%', height: '100%' },
   imageFallback: { alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.bgElevated },
   featuredCopy: { flex: 1, justifyContent: 'center' },
-  featuredArtistName: { color: '#FFFFFF', fontSize: 21, fontWeight: '900', marginBottom: 1 },
-  portraitFeatureName: { fontSize: 15 },
-  featuredMinutes: { fontSize: 23, lineHeight: 26, fontWeight: '900' },
-  portraitMinutes: { fontSize: 21, lineHeight: 24 },
-  featuredMinutesLabel: { color: 'rgba(255,255,255,0.78)', fontSize: 9, fontWeight: '700', marginTop: 1 },
-  portraitDurationLabel: { fontSize: 8, marginTop: 0 },
-  artistAvatarFrame: { width: 30, height: 30, borderRadius: 7, borderWidth: 1.5, backgroundColor: 'rgba(0,0,0,0.35)', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  artistAvatarImage: { width: '100%', height: '100%', borderRadius: 5 },
-  summaryColumns: { flexDirection: 'row', alignItems: 'stretch', gap: 7 },
-  compactSummaryColumns: { gap: 5 },
-  summaryColumn: { flex: 1, minWidth: 0, gap: 3 },
-  columnDivider: { width: 1, backgroundColor: 'rgba(255,255,255,0.24)', marginVertical: 2 },
-  columnTitle: { color: 'rgba(255,255,255,0.82)', fontSize: 8.5, lineHeight: 11, minHeight: 24, fontWeight: '800', letterSpacing: 0.1, marginBottom: 3 },
-  portraitColumnTitle: { fontSize: 7, lineHeight: 9, minHeight: 20, marginBottom: 1 },
-  summaryListRow: { minHeight: 27, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  compactSummaryListRow: { minHeight: 22, gap: 3 },
-  compactAvatarFrame: { width: 20, height: 20, borderRadius: 5, borderWidth: 1.2 },
-  summaryListName: { flex: 1, minWidth: 0, color: '#FFFFFF', fontSize: 9, lineHeight: 11, fontWeight: '700' },
-  portraitSummaryListName: { fontSize: 7.2, lineHeight: 8.5 },
-  summaryListMeta: { color: 'rgba(255,255,255,0.78)', fontSize: 7.5, lineHeight: 9 },
-  portraitSummaryMeta: { fontSize: 6.4, lineHeight: 7.5 },
-  playCountLabel: { maxWidth: 32 },
-  summaryTrackNameWrap: { flex: 1, minWidth: 0 },
-  emptyCardText: { color: 'rgba(255,255,255,0.72)', fontSize: 8, lineHeight: 10, paddingVertical: 5 },
-  featuredTrackRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  compactFeaturedTrack: { gap: 8 },
-  trackImage: { width: 66, height: 66, borderRadius: 12, backgroundColor: COLORS.bgElevated },
-  portraitTrackImage: { width: 48, height: 48, borderRadius: 9 },
+  featuredArtistName: { color: '#FFFFFF', fontSize: 26, fontWeight: '700', marginBottom: 2 },
+  portraitFeatureName: { fontSize: 22, fontWeight: '900', marginBottom: 1 },
+  featuredMinutes: { fontSize: 30, lineHeight: 33, fontWeight: '700' },
+  portraitMinutes: { fontSize: 26, lineHeight: 29, fontWeight: '900' },
+  featuredMinutesLabel: { color: 'rgba(255,255,255,0.84)', fontSize: 11, fontWeight: '500', marginTop: 2, letterSpacing: 0.3 },
+  portraitDurationLabel: { fontSize: 9.5, fontWeight: '700', marginTop: 1, letterSpacing: 0 },
+  artistAvatarFrame: { width: 35, height: 35, borderRadius: 8, borderWidth: 1.5, backgroundColor: 'rgba(0,0,0,0.35)', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  artistAvatarImage: { width: '100%', height: '100%', borderRadius: 6 },
+  summaryColumns: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
+  compactSummaryColumns: { gap: 8 },
+  summaryColumn: { flex: 1, minWidth: 0, gap: 7 },
+  columnDivider: { width: 1, backgroundColor: 'rgba(255,255,255,0.22)', marginVertical: 2 },
+  columnTitle: { color: 'rgba(255,255,255,0.88)', fontSize: 12.8, lineHeight: 16.5, minHeight: 33, fontWeight: '500', letterSpacing: 0.2, marginBottom: 3 },
+  portraitColumnTitle: { fontSize: 9.5, lineHeight: 12.5, minHeight: 15, fontWeight: '800', letterSpacing: 0.15, marginBottom: 2, transform: [{ scaleY: 1.15 }] },
+  summaryListRow: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  compactSummaryListRow: { minHeight: 26, gap: 6 },
+  compactAvatarFrame: { width: 26, height: 26, borderRadius: 6, borderWidth: 1.4 },
+  summaryInlineTextRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  compactInlineTextRow: { gap: 4 },
+  summaryListName: { flexShrink: 1, flexGrow: 0, minWidth: 0, color: '#FFFFFF', fontSize: 12.5, lineHeight: 15, fontWeight: '600' },
+  portraitSummaryListName: { fontSize: 10.5, lineHeight: 13, fontWeight: '700' },
+  summaryListMeta: { color: 'rgba(255,255,255,0.8)', fontSize: 10.5, lineHeight: 13, fontWeight: '400' },
+  summaryInlineMetaBox: { flexShrink: 0, flexGrow: 0, paddingRight: 2 },
+  portraitSummaryInlineMetaBox: { paddingRight: 1 },
+  summaryInlineMeta: { flexShrink: 0, includeFontPadding: false, paddingRight: 2 },
+  portraitSummaryInlineMeta: { paddingRight: 1 },
+  portraitSummaryMeta: { fontSize: 9.5, lineHeight: 12 },
+  summaryTrackNameWrap: { flex: 1, minWidth: 0, gap: 1 },
+  emptyCardText: { color: 'rgba(255,255,255,0.72)', fontSize: 11, lineHeight: 14, paddingVertical: 5 },
+  featuredTrackRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  compactFeaturedTrack: { gap: 10 },
+  trackImage: { width: 86, height: 86, borderRadius: 15, backgroundColor: COLORS.bgElevated },
+  portraitTrackImage: { width: 68, height: 68, borderRadius: 12 },
   trackCopy: { flex: 1, alignItems: 'flex-start' },
   topTrackCopy: { flex: 1, minWidth: 0 },
   topTrackArtist: { marginTop: 0, fontSize: 11 },
-  trackTitle: { color: '#FFFFFF', fontSize: 14, lineHeight: 17, fontWeight: '800' },
-  portraitTrackTitle: { fontSize: 14, lineHeight: 16 },
-  trackArtist: { color: 'rgba(255,255,255,0.76)', fontSize: 10, marginTop: 1 },
-  portraitTrackArtist: { fontSize: 10, marginTop: 0 },
-  trackRankBadge: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 18, marginTop: 4 },
-  trackRankText: { fontSize: 8, fontWeight: '900' },
-  footerBlock: { marginTop: 'auto' },
-  summaryFooter: { color: 'rgba(255,255,255,0.78)', fontSize: 8, fontWeight: '700', textAlign: 'center', letterSpacing: 0.3 },
-  periodStamp: { color: 'rgba(255,255,255,0.58)', fontSize: 7, fontWeight: '700', textAlign: 'center', marginTop: 4, letterSpacing: 1 },
+  trackTitle: { color: '#FFFFFF', fontSize: 17.5, lineHeight: 21, fontWeight: '600' },
+  portraitTrackTitle: { fontSize: 15, lineHeight: 18, fontWeight: '800' },
+  trackArtist: { color: 'rgba(255,255,255,0.82)', fontSize: 13, fontWeight: '400', marginTop: 2 },
+  portraitTrackArtist: { fontSize: 11, marginTop: 1 },
+  trackRankBadge: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 18, marginTop: 7 },
+  trackRankText: { fontSize: 10, fontWeight: '700', letterSpacing: 0.3 },
+  brandPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    gap: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    flexShrink: 0,
+  },
+  portraitBrandPill: {
+    alignSelf: 'flex-end',
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    gap: 4,
+  },
+  brandPillIcon: { width: 16, height: 16, borderRadius: 4 },
+  portraitBrandPillIcon: { width: 13, height: 13, borderRadius: 3 },
+  brandPillText: { fontSize: 9, fontWeight: '900', letterSpacing: 0.8 },
+  portraitBrandPillText: { fontSize: 7.5, letterSpacing: 0.6 },
+  footerBlock: { marginTop: 2 },
+  portraitFooterBlock: { marginTop: 0 },
+  summaryFooter: { color: 'rgba(255,255,255,0.82)', fontSize: 10.5, fontWeight: '500', textAlign: 'center', letterSpacing: 0.45 },
+  periodStamp: { color: 'rgba(255,255,255,0.74)', fontSize: 9.5, fontWeight: '800', textAlign: 'center', marginTop: 4, letterSpacing: 1.1 },
+  storyPeriodStamp: { color: 'rgba(255,255,255,0.9)', fontSize: 12.5, fontWeight: '500', letterSpacing: 1.4, marginTop: 5 },
   designEditors: { width: '100%', maxWidth: 460, gap: 7, marginTop: 12 },
   editorHeader: { minHeight: 43, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 14, borderRadius: 13, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.bgElevated },
   editorTitle: { color: COLORS.text, fontSize: 12, fontWeight: '900', letterSpacing: 0.5 },
@@ -897,6 +1542,63 @@ const styles = StyleSheet.create({
   formatOptionText: { color: COLORS.textSecondary, fontSize: 11, fontWeight: '800' },
   downloadButton: { minHeight: 46, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 7, borderRadius: 14, marginTop: 8 },
   downloadButtonText: { color: '#061015', fontSize: 14, fontWeight: '900' },
+  resetSummaryButton: {
+    minHeight: 38,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 12,
+    marginTop: 7,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 79, 109, 0.38)',
+    backgroundColor: 'rgba(255, 79, 109, 0.08)',
+  },
+  resetSummaryButtonText: { color: COLORS.red, fontSize: 12.5, fontWeight: '800' },
+  confirmOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 22,
+  },
+  confirmCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: COLORS.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 18,
+    gap: 12,
+  },
+  confirmTitle: { color: COLORS.text, fontSize: 16, fontWeight: '800', textAlign: 'center' },
+  confirmMessage: { color: COLORS.textSecondary, fontSize: 13.5, lineHeight: 19, textAlign: 'center' },
+  confirmActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  confirmNoButton: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bgElevated,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  confirmNoText: { color: COLORS.text, fontSize: 13, fontWeight: '800' },
+  confirmYesButton: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 12,
+    backgroundColor: COLORS.red,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  confirmYesText: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' },
   loginPanel: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20, backgroundColor: COLORS.bgElevated, borderRadius: 18 },
   loginTitle: { color: COLORS.text, fontSize: 19, fontWeight: '800', textAlign: 'center' },
   loginDescription: { color: COLORS.textSecondary, fontSize: 13, lineHeight: 19, textAlign: 'center', marginBottom: 4 },

@@ -1,9 +1,11 @@
+import { IS_TV_EDITION } from '../config/tvMode';
+
 export const INTERFACE_SCALE_MIN = 0.75;
-export const INTERFACE_SCALE_MAX = 1.35;
+export const INTERFACE_SCALE_MAX = 1.55;
 
 export const INTERFACE_SIZE_PRESETS = {
   small: 0.82,
-  medium: 1,
+  medium: IS_TV_EDITION ? 0.92 : 1,
   large: 1.25,
 } as const;
 

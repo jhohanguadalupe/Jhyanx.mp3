@@ -6,7 +6,7 @@
       "jhyanxmp3",
       "com.pulsebeat.personalplayer"
     ],
-    "version": "1.0.5",
+    "version": "1.0.13",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.pulsebeat.personalplayer",
-      "versionCode": 28,
+      "versionCode": 36,
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -36,7 +36,7 @@
     },
     "web": {
       "favicon": "./assets/favicon.png",
-      "name": "Jhyanx Web",
+      "name": "Jhyanx.mp3 Web",
       "output": "single",
       "themeColor": "#05050A"
     },

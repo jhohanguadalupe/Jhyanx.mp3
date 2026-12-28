@@ -39,6 +39,7 @@ declare global {
 
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 const YOUTUBE_READ_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 let scriptLoadPromise: Promise<void> | null = null;
 let pendingSilentTokenRequest: Promise<{ accessToken: string; expiresIn: number } | null> | null = null;
 
@@ -108,7 +109,7 @@ export function requestSilentGoogleWebToken(
       };
       const client = initTokenClient({
         client_id: clientId,
-        scope: `openid profile email ${YOUTUBE_READ_SCOPE}`,
+        scope: `openid profile email ${YOUTUBE_READ_SCOPE} ${DRIVE_APPDATA_SCOPE}`,
         include_granted_scopes: true,
         prompt: 'none',
         ...(loginHint ? { login_hint: loginHint } : {}),
@@ -132,6 +133,44 @@ export function requestSilentGoogleWebToken(
     pendingSilentTokenRequest = null;
   });
   return pendingSilentTokenRequest;
+}
+
+export async function requestWebDriveAppDataAccess(
+  clientId: string,
+  loginHint?: string
+): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  await loadGoogleIdentityServices();
+  const initTokenClient = window.google?.accounts?.oauth2?.initTokenClient;
+  if (!initTokenClient) return null;
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    const timeout = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, 60_000);
+    const finish = (token: string | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      resolve(token);
+    };
+    const client = initTokenClient({
+      client_id: clientId,
+      scope: `openid profile email ${YOUTUBE_READ_SCOPE} ${DRIVE_APPDATA_SCOPE}`,
+      include_granted_scopes: true,
+      prompt: 'consent',
+      ...(loginHint ? { login_hint: loginHint } : {}),
+      callback: (response) => {
+        finish(response.access_token || null);
+      },
+      error_callback: () => {
+        finish(null);
+      },
+    });
+    client.requestAccessToken({ prompt: 'consent' });
+  });
 }
 
 export async function beginGoogleWebSignIn(clientId: string): Promise<boolean> {
