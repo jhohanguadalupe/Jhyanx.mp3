@@ -4801,7 +4801,7 @@ export function YouTubeMusicScreen({
                       style={StyleSheet.absoluteFill}
                     />
                   </View>
-                  <Ionicons name="locate" size={15} color={accentColor} />
+                  <Ionicons name="locate" size={18} color={accentColor} />
                 </TouchableOpacity>
               ) : null}
             </View>
@@ -5866,7 +5866,7 @@ export function YouTubeMusicScreen({
               style={StyleSheet.absoluteFill}
             />
           </View>
-          <Ionicons name="locate" size={15} color={accentColor} />
+          <Ionicons name="locate" size={17} color={accentColor} />
         </TouchableOpacity>
       ) : null}
       <Modal
@@ -6400,10 +6400,10 @@ const styles = StyleSheet.create({
   locateTrackCircleBtn: {
     position: 'absolute',
     right: 12,
-    bottom: 12,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    bottom: 20,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     borderWidth: 1,
     backgroundColor: 'rgba(13, 14, 23, 0.90)',
     alignItems: 'center',
@@ -6414,10 +6414,10 @@ const styles = StyleSheet.create({
   locateTrackCircleBtnMobile: {
     position: 'absolute',
     right: 16,
-    bottom: 18,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    bottom: 28,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 1,
     backgroundColor: 'rgba(13, 14, 23, 0.90)',
     alignItems: 'center',
