@@ -147,6 +147,9 @@ function buildPlayableEmbedUrl(
   );
   const [basePath, rawQuery = ''] = baseNormalized.split('?');
   const params = new URLSearchParams(rawQuery);
+  // Playlist playback is controlled by the app queue, not YouTube's internal
+  // playlist player. Remove stale list params from cached/older video records.
+  params.delete('list');
   params.set('playsinline', '1');
   params.set('rel', '0');
   params.set('enablejsapi', '1');
@@ -421,6 +424,10 @@ export function YouTubeMusicScreen({
   const [selectedPlaylist, setSelectedPlaylist] = useState<YouTubePlaylistItem | null>(
     null
   );
+  const [pendingPlaylistRestore, setPendingPlaylistRestore] = useState<{
+    storageKey: string;
+    id: string;
+  } | null>(null);
   const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
   const [isPlaylistSectionExpanded, setIsPlaylistSectionExpanded] = useState(true);
   const [isArtistMixPickerOpen, setIsArtistMixPickerOpen] = useState(false);
@@ -898,26 +905,43 @@ export function YouTubeMusicScreen({
   }, [artistMixCacheReadyKey, artistMixChannelNames, artistMixPool, artistMixRounds, artistMixStorageKey, artistMixVideos]);
 
   const activeModeStorageKey = `@jhyanx/youtube/active_mode_v1_${googleProfile?.id || 'guest'}`;
-  const activeModeReadyKeyRef = useRef<string | null>(null);
+  const [activeModeReadyKey, setActiveModeReadyKey] = useState<string | null>(null);
   const activeIndividualArtistRef = useRef<YouTubeSubscriptionItem | null>(null);
   const pendingRestoredArtistRef = useRef<YouTubeSubscriptionItem | null>(null);
 
   useEffect(() => {
     let active = true;
-    activeModeReadyKeyRef.current = null;
     AsyncStorage.getItem(activeModeStorageKey)
       .then((raw) => {
         if (!active) return;
+        let restoredPlaylistId: string | null = null;
         try {
           const parsed: unknown = raw ? JSON.parse(raw) : null;
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const saved = parsed as { mode?: unknown; individualArtist?: unknown };
+            const saved = parsed as {
+              mode?: unknown;
+              filter?: unknown;
+              selectedPlaylistId?: unknown;
+              individualArtist?: unknown;
+            };
             if (saved.mode === 'tastes' || saved.mode === 'artistMix' || saved.mode === 'individual') {
               setMobileWebMusicMode(saved.mode);
               if (saved.mode === 'artistMix') {
                 setIsArtistMixPickerOpen(false);
               }
             }
+            if (
+              saved.filter === 'home' ||
+              saved.filter === 'likes' ||
+              saved.filter === 'playlists' ||
+              saved.filter === 'channels' ||
+              saved.filter === 'saved'
+            ) {
+              setActiveFilter(saved.filter);
+            }
+            restoredPlaylistId =
+              typeof saved.selectedPlaylistId === 'string' ? saved.selectedPlaylistId : null;
+            if (restoredPlaylistId) setActiveFilter('playlists');
             if (saved.individualArtist && typeof saved.individualArtist === 'object') {
               const artist = saved.individualArtist as Partial<YouTubeSubscriptionItem>;
               if (typeof artist.id === 'string' && typeof artist.title === 'string') {
@@ -932,26 +956,32 @@ export function YouTubeMusicScreen({
         } catch {
           // Ignore malformed mode cache.
         }
-        activeModeReadyKeyRef.current = activeModeStorageKey;
+        setPendingPlaylistRestore(
+          restoredPlaylistId ? { storageKey: activeModeStorageKey, id: restoredPlaylistId } : null
+        );
+        setActiveModeReadyKey(activeModeStorageKey);
       })
       .catch(() => {
         if (!active) return;
-        activeModeReadyKeyRef.current = activeModeStorageKey;
+        setPendingPlaylistRestore(null);
+        setActiveModeReadyKey(activeModeStorageKey);
       });
     return () => { active = false; };
   }, [activeModeStorageKey]);
 
   useEffect(() => {
-    if (activeModeReadyKeyRef.current !== activeModeStorageKey) return;
-    if (mobileWebMusicMode === 'search') return;
+    if (activeModeReadyKey !== activeModeStorageKey) return;
+    if (pendingPlaylistRestore?.storageKey === activeModeStorageKey && !selectedPlaylist) return;
     AsyncStorage.setItem(
       activeModeStorageKey,
       JSON.stringify({
-        mode: mobileWebMusicMode,
+        mode: mobileWebMusicMode === 'search' ? 'tastes' : mobileWebMusicMode,
+        filter: activeFilter,
+        selectedPlaylistId: selectedPlaylist?.id ?? null,
         individualArtist: activeIndividualArtistRef.current,
       })
     ).catch(() => {});
-  }, [activeModeStorageKey, mobileWebMusicMode]);
+  }, [activeFilter, activeModeReadyKey, activeModeStorageKey, mobileWebMusicMode, pendingPlaylistRestore, selectedPlaylist?.id]);
 
   useEffect(() => {
     let active = true;
@@ -1224,6 +1254,9 @@ export function YouTubeMusicScreen({
   // Loads another video inside the already-running player so the next song
   // can start in the background without remounting the WebView or web iframe.
   const sendYouTubeLoadVideo = useCallback((videoId: string) => {
+    if (Platform.OS === 'web') {
+      webPlaybackAwaitingStartRef.current = true;
+    }
     const payload = JSON.stringify({ event: 'command', func: 'loadVideoById', args: [videoId] });
     if (Platform.OS === 'web') {
       webIframeRef.current?.contentWindow?.postMessage(payload, '*');
@@ -3178,7 +3211,8 @@ export function YouTubeMusicScreen({
     );
   };
 
-  const handleOpenPlaylist = async (pl: YouTubePlaylistItem) => {
+  const handleOpenPlaylist = useCallback(async (pl: YouTubePlaylistItem) => {
+    setPendingPlaylistRestore(null);
     artistRequestIdRef.current += 1;
     setIsLoadingMoreArtistSongs(false);
     setPlaylistSortMode('modified');
@@ -3199,9 +3233,33 @@ export function YouTubeMusicScreen({
     } finally {
       setBusyInner(false);
     }
-  };
+  }, [getValidGoogleAccessToken]);
+
+  useEffect(() => {
+    if (
+      !pendingPlaylistRestore ||
+      pendingPlaylistRestore.storageKey !== activeModeStorageKey ||
+      youtubeLoading ||
+      !googleAccessToken
+    ) return;
+
+    const playlist = youtubePlaylists.find((item) => item.id === pendingPlaylistRestore.id);
+    if (!playlist) {
+      return;
+    }
+
+    void handleOpenPlaylist(playlist);
+  }, [
+    activeModeStorageKey,
+    googleAccessToken,
+    handleOpenPlaylist,
+    pendingPlaylistRestore,
+    youtubeLoading,
+    youtubePlaylists,
+  ]);
 
   const handleSearch = async () => {
+    setPendingPlaylistRestore(null);
     pendingSearchVideoRef.current = null;
     artistRequestIdRef.current += 1;
     setIsLoadingMoreArtistSongs(false);
@@ -3457,6 +3515,7 @@ export function YouTubeMusicScreen({
               active && styles.moodChipActive,
             ]}
             onPress={() => {
+              setPendingPlaylistRestore(null);
               setSelectedPlaylist(null);
               setSearchResults(null);
               setSearchError(null);

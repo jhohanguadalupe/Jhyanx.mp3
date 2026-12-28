@@ -193,12 +193,13 @@ function pickThumbnail(thumbnails: Record<string, { url?: string }> | undefined)
 }
 
 function buildVideoUrls(videoId: string, listId?: string) {
-  const listParam = listId ? `&list=${encodeURIComponent(listId)}` : '';
   return {
     url: listId
-      ? `https://www.youtube.com/watch?v=${videoId}&list=${listId}`
+      ? `https://www.youtube.com/watch?v=${videoId}&list=${encodeURIComponent(listId)}`
       : `https://www.youtube.com/watch?v=${videoId}`,
-    embedUrl: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?playsinline=1&rel=0&enablejsapi=1${listParam}&origin=https://com.pulsebeat.personalplayer`,
+    // The app owns queue order. Passing listId to the iframe lets YouTube
+    // auto-advance inside its playlist and desynchronize the video from our UI.
+    embedUrl: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?playsinline=1&rel=0&enablejsapi=1&origin=https://com.pulsebeat.personalplayer`,
   };
 }
 
