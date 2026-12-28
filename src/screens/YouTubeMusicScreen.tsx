@@ -1407,13 +1407,22 @@ export function YouTubeMusicScreen({
 
   const selectPlaylistSortMode = useCallback(
     (mode: 'modified' | 'random') => {
-      if (mode === 'random') {
-        setShuffledPlaylistVideos(shuffleVideos(playlistVideos));
-      }
+      const nextVideos = mode === 'random' ? shuffleVideos(playlistVideos) : playlistVideos;
+      setShuffledPlaylistVideos(mode === 'random' ? nextVideos : []);
       setPlaylistSortMode(mode);
       setIsPlaylistSortMenuOpen(false);
+
+      if (selectedPlaylist && activeMedia) {
+        const nextQueue = videosToMediaQueue(nextVideos);
+        const activeIndex = nextQueue.findIndex((item) => item.id === activeMedia.id);
+        if (activeIndex >= 0) {
+          setYtQueue(nextQueue);
+          setYtQueueIndex(activeIndex);
+          setYtQueueSource('other');
+        }
+      }
     },
-    [playlistVideos]
+    [activeMedia, playlistVideos, selectedPlaylist]
   );
 
   const scrollToActiveSongInList = useCallback(() => {
@@ -1794,6 +1803,21 @@ export function YouTubeMusicScreen({
       }
     },
     [isAppPhone, isTvEdition, pauseForExternalPlayback, recordYouTubeSeed, sendYouTubeLoadVideo]
+  );
+
+  const playPlaylistVideo = useCallback(
+    (video: YouTubeVideoItem) => {
+      const orderedIndex = orderedPlaylistVideos.indexOf(video);
+      if (orderedIndex < 0) return;
+
+      const queue = videosToMediaQueue(orderedPlaylistVideos);
+      const queueIndex = orderedPlaylistVideos
+        .slice(0, orderedIndex)
+        .filter((item) => !isYouTubeShortVideo(item)).length;
+      if (queue[queueIndex]?.id !== video.id) return;
+      playFromQueue(queue, queueIndex, video.channelTitle);
+    },
+    [orderedPlaylistVideos, playFromQueue]
   );
 
   const addVideoToTasteList = useCallback(async (video: YouTubeVideoItem) => {
@@ -4424,13 +4448,7 @@ export function YouTubeMusicScreen({
                           video={v}
                           isActive={activeMedia.id === v.id}
                           accentColor={accentColor}
-                          onPress={() =>
-                            playFromQueue(
-                              videosToMediaQueue(orderedPlaylistVideos),
-                              idx,
-                              v.channelTitle
-                            )
-                          }
+                          onPress={() => playPlaylistVideo(v)}
                         />
                       ))}
                       {renderMoreYoutubeItems('playlist', orderedPlaylistVideos.length, visiblePlaylistVideos.length)}
@@ -4801,7 +4819,7 @@ export function YouTubeMusicScreen({
                       style={StyleSheet.absoluteFill}
                     />
                   </View>
-                  <Ionicons name="locate" size={18} color={accentColor} />
+                  <Ionicons name="locate" size={20} color={accentColor} />
                 </TouchableOpacity>
               ) : null}
             </View>
@@ -5495,13 +5513,7 @@ export function YouTubeMusicScreen({
                 video={v}
                 isActive={activeMedia?.id === v.id}
                 accentColor={accentColor}
-                onPress={() =>
-                  playFromQueue(
-                    videosToMediaQueue(orderedPlaylistVideos),
-                    idx,
-                    v.channelTitle
-                  )
-                }
+                onPress={() => playPlaylistVideo(v)}
               />
             ))}
             {renderMoreYoutubeItems('playlist', orderedPlaylistVideos.length, visiblePlaylistVideos.length)}
@@ -5866,7 +5878,7 @@ export function YouTubeMusicScreen({
               style={StyleSheet.absoluteFill}
             />
           </View>
-          <Ionicons name="locate" size={17} color={accentColor} />
+          <Ionicons name="locate" size={19} color={accentColor} />
         </TouchableOpacity>
       ) : null}
       <Modal
@@ -6401,9 +6413,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 12,
     bottom: 20,
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     borderWidth: 1,
     backgroundColor: 'rgba(13, 14, 23, 0.90)',
     alignItems: 'center',
@@ -6415,9 +6427,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 16,
     bottom: 28,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     borderWidth: 1,
     backgroundColor: 'rgba(13, 14, 23, 0.90)',
     alignItems: 'center',
