@@ -171,6 +171,15 @@ interface ActivePlayerMedia {
   startAtSeconds?: number;
 }
 
+interface YouTubePlaybackViewContext {
+  filter: YtMoodFilter;
+  mode: MobileWebMusicMode;
+  playlistId: string | null;
+  artist: YouTubeSubscriptionItem | null;
+  isArtistResultView: boolean;
+  searchQuery: string;
+}
+
 function buildPlayableEmbedUrl(
   embedUrl: string,
   autoPlay: boolean,
@@ -218,6 +227,32 @@ function videosToMediaQueue(videos: YouTubeVideoItem[]): ActivePlayerMedia[] {
     thumbnailUrl: v.thumbnailUrl,
     durationSeconds: v.durationSeconds,
   }));
+}
+
+function mediaQueueToVideos(queue: ActivePlayerMedia[]): YouTubeVideoItem[] {
+  return queue.map((item) => ({
+    id: item.id,
+    title: item.title,
+    channelTitle: item.subtitle || 'YouTube',
+    channelId: item.channelId,
+    isMusic: true,
+    thumbnailUrl: item.thumbnailUrl || '',
+    durationSeconds: item.durationSeconds,
+    embedUrl: item.embedUrl,
+    url: item.url,
+  }));
+}
+
+function isYouTubePlaybackViewContext(value: unknown): value is YouTubePlaybackViewContext {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const context = value as Partial<YouTubePlaybackViewContext>;
+  const validFilter = ['home', 'likes', 'playlists', 'channels', 'saved'].includes(String(context.filter));
+  const validMode = ['tastes', 'artistMix', 'individual', 'search'].includes(String(context.mode));
+  return validFilter && validMode &&
+    (context.playlistId === null || typeof context.playlistId === 'string') &&
+    (context.artist === null || Boolean(context.artist && typeof context.artist.id === 'string' && typeof context.artist.title === 'string')) &&
+    typeof context.isArtistResultView === 'boolean' &&
+    typeof context.searchQuery === 'string';
 }
 
 function shuffleVideos(videos: YouTubeVideoItem[]): YouTubeVideoItem[] {
@@ -428,6 +463,8 @@ export function YouTubeMusicScreen({
     hiddenYouTubeChannelsLoaded,
     youtubeChannelOrderIds,
     youtubeChannelOrderLoaded,
+    youtubePlaylistSortMode,
+    setYouTubePlaylistSortMode,
     setYouTubeChannelHidden,
     youtubeLoading,
     youtubeMixLoading,
@@ -545,7 +582,7 @@ export function YouTubeMusicScreen({
   const [isLoadingMoreArtistSongs, setIsLoadingMoreArtistSongs] = useState(false);
   const [artistSortOrder, setArtistSortOrder] = useState<ArtistSortOrder>('popular');
   const [isArtistSortMenuOpen, setIsArtistSortMenuOpen] = useState(false);
-  const [playlistSortMode, setPlaylistSortMode] = useState<'modified' | 'random'>('modified');
+  const playlistSortMode = youtubePlaylistSortMode;
   const [shuffledPlaylistVideos, setShuffledPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
   const [isPlaylistSortMenuOpen, setIsPlaylistSortMenuOpen] = useState(false);
   const [isMobileWebFullscreen, setIsMobileWebFullscreen] = useState(false);
@@ -620,6 +657,9 @@ export function YouTubeMusicScreen({
   const [titleInput, setTitleInput] = useState('');
 
   const [activeMedia, setActiveMedia] = useState<ActivePlayerMedia | null>(null);
+  const activePlaybackViewRef = useRef<YouTubePlaybackViewContext | null>(null);
+  const pendingLocateTrackIdRef = useRef<string | null>(null);
+  const [locateRequestVersion, setLocateRequestVersion] = useState(0);
   const [isYoutubeActionBusy, setIsYoutubeActionBusy] = useState(false);
   const youtubeActionLockRef = useRef(false);
   const [ytQueue, setYtQueue] = useState<ActivePlayerMedia[]>([]);
@@ -1097,6 +1137,7 @@ export function YouTubeMusicScreen({
       queue: savedQueue,
       queueIndex: ytQueueIndexRef.current,
       queueSource: ytQueueSourceRef.current,
+      listContext: activePlaybackViewRef.current,
       position: Math.max(0, Math.floor(playbackPositionRef.current)),
       wasPlaying: ytPlayingRef.current,
     };
@@ -1186,6 +1227,7 @@ export function YouTubeMusicScreen({
             queue?: ActivePlayerMedia[];
             queueIndex?: number;
             queueSource?: 'mix' | 'other';
+            listContext?: unknown;
             position?: number;
             wasPlaying?: boolean;
           };
@@ -1212,6 +1254,9 @@ export function YouTubeMusicScreen({
             setYtQueue(safeQueue);
             setYtQueueIndex(queueIndex);
             setYtQueueSource(saved.queueSource === 'mix' ? 'mix' : 'other');
+            activePlaybackViewRef.current = isYouTubePlaybackViewContext(saved.listContext)
+              ? saved.listContext
+              : null;
             playbackPositionRef.current = position;
             ytPlayingRef.current = false;
             nativeIntendedPlayingRef.current = true;
@@ -1511,23 +1556,29 @@ export function YouTubeMusicScreen({
 
   const selectPlaylistSortMode = useCallback(
     (mode: 'modified' | 'random') => {
-      const nextVideos = mode === 'random' ? shuffleVideos(playlistVideos) : playlistVideos;
-      setShuffledPlaylistVideos(mode === 'random' ? nextVideos : []);
-      setPlaylistSortMode(mode);
+      setYouTubePlaylistSortMode(mode);
       setIsPlaylistSortMenuOpen(false);
-
-      if (selectedPlaylist && activeMedia) {
-        const nextQueue = videosToMediaQueue(nextVideos);
-        const activeIndex = nextQueue.findIndex((item) => item.id === activeMedia.id);
-        if (activeIndex >= 0) {
-          setYtQueue(nextQueue);
-          setYtQueueIndex(activeIndex);
-          setYtQueueSource('other');
-        }
-      }
     },
-    [activeMedia, playlistVideos, selectedPlaylist]
+    [setYouTubePlaylistSortMode]
   );
+
+  useEffect(() => {
+    if (!selectedPlaylist) {
+      setShuffledPlaylistVideos([]);
+      return;
+    }
+    const nextVideos = playlistSortMode === 'random' ? shuffleVideos(playlistVideos) : [];
+    setShuffledPlaylistVideos(nextVideos);
+
+    if (activePlaybackViewRef.current?.playlistId !== selectedPlaylist.id) return;
+    const nextQueue = videosToMediaQueue(playlistSortMode === 'random' ? nextVideos : playlistVideos);
+    const activeIndex = nextQueue.findIndex((item) => item.id === activeMediaRef.current?.id);
+    if (activeIndex >= 0) {
+      setYtQueue(nextQueue);
+      setYtQueueIndex(activeIndex);
+      setYtQueueSource('other');
+    }
+  }, [playlistSortMode, playlistVideos, selectedPlaylist?.id]);
 
   const scrollToActiveSongInList = useCallback(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -1562,6 +1613,119 @@ export function YouTubeMusicScreen({
     }
     window.scrollBy({ top: deltaY, behavior: 'smooth' });
   }, [activeMedia, compact, isDesktopWeb, isPhoneExperience, windowHeight, windowWidth]);
+
+  const handleLocateCurrentTrack = useCallback(() => {
+    const currentMedia = activeMediaRef.current;
+    if (!currentMedia) return;
+    pendingLocateTrackIdRef.current = currentMedia.id;
+    setLocateRequestVersion((version) => version + 1);
+
+    let context = activePlaybackViewRef.current;
+    if (!context) {
+      const playlistId = /[?&]list=([^&]+)/.exec(currentMedia.url)?.[1];
+      if (playlistId) {
+        context = {
+          filter: 'playlists',
+          mode: 'tastes',
+          playlistId: decodeURIComponent(playlistId),
+          artist: null,
+          isArtistResultView: false,
+          searchQuery: '',
+        };
+      }
+    }
+    if (!context) {
+      requestAnimationFrame(() => scrollToActiveSongInList());
+      return;
+    }
+
+    if (context.playlistId) {
+      setActiveFilter('playlists');
+      setMobileWebMusicMode('tastes');
+      setIsArtistResultView(false);
+      setSearchResults(null);
+      setSearchError(null);
+      if (selectedPlaylist?.id !== context.playlistId) {
+        setSelectedPlaylist(null);
+        setPendingPlaylistRestore({ storageKey: YOUTUBE_WEB_VIEW_STORAGE_KEY, id: context.playlistId });
+      } else {
+        setPendingPlaylistRestore(null);
+      }
+      return;
+    }
+
+    setPendingPlaylistRestore(null);
+    setSelectedPlaylist(null);
+    setActiveFilter(context.filter);
+    setMobileWebMusicMode(context.mode);
+    setSearchError(null);
+
+    const shouldRestoreResults = context.isArtistResultView || context.mode === 'search';
+    if (shouldRestoreResults) {
+      const videos = mediaQueueToVideos(ytQueueRef.current);
+      setSearchResults(videos);
+      setIsArtistResultView(context.isArtistResultView);
+      setSearchQuery(context.searchQuery);
+      setArtistSearchError(null);
+      if (context.isArtistResultView) {
+        activeIndividualArtistRef.current = context.artist;
+        setArtistResultName(context.artist?.title || currentMedia.subtitle);
+        setArtistUploadsPlaylistId(context.artist?.uploadsPlaylistId || null);
+        setArtistNextPageToken(null);
+      }
+    } else {
+      setSearchResults(null);
+      setIsArtistResultView(false);
+      setArtistSearchError(null);
+    }
+
+    if (context.mode === 'artistMix' && artistMixVideos.length === 0) {
+      const videos = mediaQueueToVideos(ytQueueRef.current);
+      setArtistMixSnapshot({
+        storageKey: artistMixStorageKey,
+        videos,
+        pool: videos,
+        rounds: [],
+        channelNames: artistMixChannelNames || currentMedia.subtitle,
+      });
+    }
+  }, [
+    artistMixChannelNames,
+    artistMixStorageKey,
+    artistMixVideos.length,
+    scrollToActiveSongInList,
+    selectedPlaylist?.id,
+  ]);
+
+  useEffect(() => {
+    const targetId = pendingLocateTrackIdRef.current;
+    if (Platform.OS !== 'web' || !targetId || activeMedia?.id !== targetId || typeof document === 'undefined') return;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const findAndCenter = () => {
+      const activeElement = document.querySelector('[data-active-track="true"]');
+      if (activeElement) {
+        pendingLocateTrackIdRef.current = null;
+        scrollToActiveSongInList();
+        return;
+      }
+      attempts += 1;
+      if (attempts < 12) timer = setTimeout(findAndCenter, 55);
+    };
+    timer = setTimeout(findAndCenter, 40);
+    return () => { if (timer) clearTimeout(timer); };
+  }, [
+    activeFilter,
+    activeMedia?.id,
+    artistMixVideos,
+    isArtistResultView,
+    locateRequestVersion,
+    mobileWebMusicMode,
+    playlistVideos,
+    scrollToActiveSongInList,
+    searchResults,
+    selectedPlaylist?.id,
+  ]);
 
   const toggleMobileWebFullscreen = useCallback(() => {
     if (Platform.OS !== 'web') return;
@@ -1918,6 +2082,14 @@ export function YouTubeMusicScreen({
       setYtQueue(allowedItems);
       setYtQueueIndex(safeIndex);
       setYtQueueSource(source);
+      activePlaybackViewRef.current = {
+        filter: selectedPlaylist ? 'playlists' : activeFilter,
+        mode: mobileWebMusicMode,
+        playlistId: selectedPlaylist?.id ?? null,
+        artist: isArtistResultView ? activeIndividualArtistRef.current : null,
+        isArtistResultView,
+        searchQuery,
+      };
       setActiveMedia(target);
       setHasStartedPlayback(true);
       if (canReuseTvWebView && targetVideoId) {
@@ -1936,7 +2108,7 @@ export function YouTubeMusicScreen({
         recordYouTubeSeed(seed);
       }
     },
-    [isAppPhone, isTvEdition, pauseForExternalPlayback, recordYouTubeSeed, sendYouTubeLoadVideo]
+    [activeFilter, isAppPhone, isArtistResultView, isTvEdition, mobileWebMusicMode, pauseForExternalPlayback, recordYouTubeSeed, searchQuery, selectedPlaylist, sendYouTubeLoadVideo]
   );
 
   const playPlaylistVideo = useCallback(
@@ -2056,6 +2228,14 @@ export function YouTubeMusicScreen({
         ytQueueRef.current = nextQueue;
         ytQueueIndexRef.current = 0;
         ytQueueSourceRef.current = 'mix';
+        activePlaybackViewRef.current = {
+          filter: 'home',
+          mode: 'tastes',
+          playlistId: null,
+          artist: null,
+          isArtistResultView: false,
+          searchQuery: '',
+        };
         setYtQueue(nextQueue);
         setYtQueueIndex(0);
         setYtQueueSource('mix');
@@ -3307,8 +3487,8 @@ export function YouTubeMusicScreen({
     setActiveFilter('playlists');
     artistRequestIdRef.current += 1;
     setIsLoadingMoreArtistSongs(false);
-    setPlaylistSortMode('modified');
     setShuffledPlaylistVideos([]);
+    setPlaylistVideos([]);
     setIsPlaylistSortMenuOpen(false);
     setSelectedPlaylist(pl);
     setBusyInner(true);
@@ -4958,7 +5138,7 @@ export function YouTubeMusicScreen({
               ) : null}
               {Platform.OS === 'web' && activeMedia ? (
                 <TouchableOpacity
-                  onPress={scrollToActiveSongInList}
+                  onPress={handleLocateCurrentTrack}
                   hitSlop={6}
                   accessibilityRole="button"
                   accessibilityLabel="Centrar canción actual en la lista"
@@ -6018,7 +6198,7 @@ export function YouTubeMusicScreen({
       </ScrollView>
       {Platform.OS === 'web' && isPhoneExperience && !compact && activeMedia && !isMobileWebFullscreen ? (
         <TouchableOpacity
-          onPress={scrollToActiveSongInList}
+          onPress={handleLocateCurrentTrack}
           hitSlop={6}
           accessibilityRole="button"
           accessibilityLabel="Centrar canción actual en la lista"
@@ -6591,7 +6771,7 @@ const styles = StyleSheet.create({
   locateTrackCircleBtnMobile: {
     position: 'absolute',
     right: 16,
-    bottom: 28,
+    bottom: 76,
     width: 44,
     height: 44,
     borderRadius: 22,

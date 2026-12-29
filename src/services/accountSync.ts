@@ -190,6 +190,7 @@ export async function syncAccountYouTubePreferences(
   return {
     hiddenChannelIds: [...new Set(value.hiddenChannelIds.filter((id) => typeof id === 'string'))],
     channelOrderIds: [...new Set(value.channelOrderIds.filter((id) => typeof id === 'string'))],
+    playlistSortMode: value.playlistSortMode === 'random' ? 'random' : 'modified',
     updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : 0,
   };
 }

@@ -131,7 +131,11 @@ export async function onRequestPost({ request, env }) {
   }
 
   if (input.preferences !== undefined) {
-    const preferences = normalizePreferences(input.preferences);
+    const existingPreferencesRow = await env.DB.prepare(
+      'SELECT payload FROM youtube_preferences WHERE google_sub = ?'
+    ).bind(account.sub).first();
+    const existingPreferences = parsePreferences(existingPreferencesRow?.payload);
+    const preferences = normalizePreferences(input.preferences, existingPreferences?.playlistSortMode);
     if (!preferences) return jsonResponse({ error: 'Las preferencias de YouTube no son válidas.' }, 400);
     await env.DB.prepare(`
       INSERT INTO youtube_preferences (google_sub, updated_at, payload)
@@ -163,6 +167,7 @@ export async function onRequestPost({ request, env }) {
     response.preferences = parsePreferences(row?.payload) || {
       hiddenChannelIds: [],
       channelOrderIds: [],
+      playlistSortMode: 'modified',
       updatedAt: 0,
     };
   }
@@ -275,12 +280,20 @@ function isFiniteNonNegative(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-function normalizePreferences(value) {
+function normalizePreferences(value, fallbackPlaylistSortMode = 'modified') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const hiddenChannelIds = normalizeIds(value.hiddenChannelIds);
   const channelOrderIds = normalizeIds(value.channelOrderIds);
   if (!hiddenChannelIds || !channelOrderIds || !isFiniteNonNegative(value.updatedAt)) return null;
-  return { hiddenChannelIds, channelOrderIds, updatedAt: value.updatedAt };
+  const playlistSortMode = value.playlistSortMode === 'random' || value.playlistSortMode === 'modified'
+    ? value.playlistSortMode
+    : fallbackPlaylistSortMode === 'random' ? 'random' : 'modified';
+  return {
+    hiddenChannelIds,
+    channelOrderIds,
+    playlistSortMode,
+    updatedAt: value.updatedAt,
+  };
 }
 
 function normalizeIds(value) {

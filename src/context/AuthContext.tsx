@@ -50,6 +50,7 @@ import {
 } from '../services/youtubeSummarySync';
 import {
   readYouTubePreferences,
+  type YouTubePlaylistSortMode,
   type YouTubePreferencesSnapshot,
 } from '../services/youtubePreferencesSync';
 import {
@@ -75,6 +76,7 @@ const STORAGE_KEYS = {
   HIDDEN_YOUTUBE_CHANNELS_PREFIX: 'pulsebeat.youtube.hiddenChannels.v1.',
   YOUTUBE_CHANNEL_ORDER_PREFIX: 'pulsebeat.youtube.channelOrder.v1.',
   YOUTUBE_PREFERENCES_REVISION_PREFIX: '@jhyanx/youtube_preferences_revision_v1_',
+  YOUTUBE_PLAYLIST_SORT_MODE_PREFIX: '@jhyanx/youtube_playlist_sort_mode_v1_',
   ACCOUNT_SYNC_DRIVE_IMPORT_PREFIX: '@jhyanx/account_sync_drive_import_v1_',
 };
 
@@ -168,9 +170,11 @@ interface AuthContextValue {
   hiddenYouTubeChannelsLoaded: boolean;
   youtubeChannelOrderIds: string[];
   youtubeChannelOrderLoaded: boolean;
+  youtubePlaylistSortMode: YouTubePlaylistSortMode;
   setYouTubeChannelHidden: (channelId: string, hidden: boolean) => void;
   setYouTubeChannelsHidden: (channelIds: string[], hidden: boolean) => void;
   setYouTubeChannelOrder: (channelIds: string[]) => void;
+  setYouTubePlaylistSortMode: (mode: YouTubePlaylistSortMode) => void;
   youtubeLoading: boolean;
   youtubeMixLoading: boolean;
   youtubeError: string | null;
@@ -227,6 +231,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [youtubeSubscriptions, setYoutubeSubscriptions] = useState<YouTubeSubscriptionItem[]>([]);
   const hiddenYouTubeStorageKey = `${STORAGE_KEYS.HIDDEN_YOUTUBE_CHANNELS_PREFIX}${googleProfile?.id || 'guest'}`;
   const youtubeChannelOrderStorageKey = `${STORAGE_KEYS.YOUTUBE_CHANNEL_ORDER_PREFIX}${googleProfile?.id || 'guest'}`;
+  const youtubePlaylistSortModeStorageKey = `${STORAGE_KEYS.YOUTUBE_PLAYLIST_SORT_MODE_PREFIX}${googleProfile?.id || 'guest'}`;
   const [storedHiddenYouTubeChannels, setStoredHiddenYouTubeChannels] = useState<{
     storageKey: string;
     ids: string[];
@@ -245,6 +250,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     : [];
   const youtubeChannelOrderLoaded = storedYouTubeChannelOrder?.storageKey === youtubeChannelOrderStorageKey;
   const youtubeChannelOrderRef = useRef<{ storageKey: string; ids: string[] } | null>(null);
+  const [storedYouTubePlaylistSortMode, setStoredYouTubePlaylistSortMode] = useState<{
+    storageKey: string;
+    mode: YouTubePlaylistSortMode;
+  } | null>(null);
+  const youtubePlaylistSortMode = storedYouTubePlaylistSortMode?.storageKey === youtubePlaylistSortModeStorageKey
+    ? storedYouTubePlaylistSortMode.mode
+    : 'modified';
+  const youtubePlaylistSortModeLoaded = storedYouTubePlaylistSortMode?.storageKey === youtubePlaylistSortModeStorageKey;
   const youtubePreferenceRevisionStorageKey = `${STORAGE_KEYS.YOUTUBE_PREFERENCES_REVISION_PREFIX}${googleProfile?.id || 'guest'}`;
   const [storedYouTubePreferenceRevision, setStoredYouTubePreferenceRevision] = useState<{
     storageKey: string;
@@ -329,6 +342,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    setStoredYouTubePlaylistSortMode(null);
+    AsyncStorage.getItem(youtubePlaylistSortModeStorageKey)
+      .then((raw) => {
+        if (!active) return;
+        setStoredYouTubePlaylistSortMode({
+          storageKey: youtubePlaylistSortModeStorageKey,
+          mode: raw === 'random' ? 'random' : 'modified',
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setStoredYouTubePlaylistSortMode({
+            storageKey: youtubePlaylistSortModeStorageKey,
+            mode: 'modified',
+          });
+        }
+      });
+    return () => { active = false; };
+  }, [youtubePlaylistSortModeStorageKey]);
+
+  useEffect(() => {
+    let active = true;
     youtubePreferenceRevisionRef.current = null;
     AsyncStorage.getItem(youtubePreferenceRevisionStorageKey)
       .then((raw) => {
@@ -395,6 +430,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const setYouTubeChannelHidden = useCallback((channelId: string, hidden: boolean) => {
     setYouTubeChannelsHidden([channelId], hidden);
   }, [setYouTubeChannelsHidden]);
+
+  const setYouTubePlaylistSortMode = useCallback((mode: YouTubePlaylistSortMode) => {
+    const safeMode: YouTubePlaylistSortMode = mode === 'random' ? 'random' : 'modified';
+    const previousUpdatedAt = youtubePreferenceRevisionRef.current?.storageKey === youtubePreferenceRevisionStorageKey
+      ? youtubePreferenceRevisionRef.current.updatedAt
+      : 0;
+    const revision = {
+      storageKey: youtubePreferenceRevisionStorageKey,
+      updatedAt: Math.max(Date.now(), previousUpdatedAt + 1),
+    };
+    const next = { storageKey: youtubePlaylistSortModeStorageKey, mode: safeMode };
+    youtubePreferenceRevisionRef.current = revision;
+    setStoredYouTubePlaylistSortMode(next);
+    setStoredYouTubePreferenceRevision(revision);
+    AsyncStorage.multiSet([
+      [youtubePlaylistSortModeStorageKey, safeMode],
+      [youtubePreferenceRevisionStorageKey, String(revision.updatedAt)],
+    ]).catch(() => {});
+  }, [youtubePlaylistSortModeStorageKey, youtubePreferenceRevisionStorageKey]);
 
   // Smooth, subtle color loop across all 8 signature colors when accentMode === 'loop'
   // Disabled on native Android/TV so the CPU/GPU doesn't re-render the entire track tree every 400ms.
@@ -670,6 +724,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       !googleAccessToken ||
       !hiddenYouTubeChannelsLoaded ||
       !youtubeChannelOrderLoaded ||
+      !youtubePlaylistSortModeLoaded ||
       !youtubePreferenceRevision
     ) return;
 
@@ -678,6 +733,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const currentLocalPreferences: YouTubePreferencesSnapshot = {
       hiddenChannelIds: hiddenYouTubeChannelIds,
       channelOrderIds: youtubeChannelOrderIds,
+      playlistSortMode: youtubePlaylistSortMode,
       updatedAt: revisionAtStart,
     };
     const sync = () => {
@@ -711,10 +767,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             const hidden = { storageKey: hiddenYouTubeStorageKey, ids: synced.hiddenChannelIds };
             const ordered = { storageKey: youtubeChannelOrderStorageKey, ids: synced.channelOrderIds };
+            const sortMode = {
+              storageKey: youtubePlaylistSortModeStorageKey,
+              mode: synced.playlistSortMode,
+            };
             hiddenYouTubeChannelsRef.current = hidden;
             youtubeChannelOrderRef.current = ordered;
             setStoredHiddenYouTubeChannels(hidden);
             setStoredYouTubeChannelOrder(ordered);
+            setStoredYouTubePlaylistSortMode(sortMode);
             const revision = {
               storageKey: youtubePreferenceRevisionStorageKey,
               updatedAt: synced.updatedAt,
@@ -724,6 +785,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await AsyncStorage.multiSet([
               [hiddenYouTubeStorageKey, JSON.stringify(synced.hiddenChannelIds)],
               [youtubeChannelOrderStorageKey, JSON.stringify(synced.channelOrderIds)],
+              [youtubePlaylistSortModeStorageKey, synced.playlistSortMode],
               [youtubePreferenceRevisionStorageKey, String(synced.updatedAt)],
             ]).catch(() => {});
           } catch {
@@ -750,6 +812,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     youtubeChannelOrderIds,
     youtubeChannelOrderLoaded,
     youtubeChannelOrderStorageKey,
+    youtubePlaylistSortMode,
+    youtubePlaylistSortModeLoaded,
+    youtubePlaylistSortModeStorageKey,
     youtubePreferenceRevision,
     youtubePreferenceRevisionStorageKey,
   ]);
@@ -1508,9 +1573,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       hiddenYouTubeChannelsLoaded,
       youtubeChannelOrderIds,
       youtubeChannelOrderLoaded,
+      youtubePlaylistSortMode,
       setYouTubeChannelHidden,
       setYouTubeChannelsHidden,
       setYouTubeChannelOrder,
+      setYouTubePlaylistSortMode,
       youtubeLoading,
       youtubeMixLoading,
       youtubeError,
@@ -1556,6 +1623,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       hiddenYouTubeChannelsLoaded,
       youtubeChannelOrderIds,
       youtubeChannelOrderLoaded,
+      youtubePlaylistSortMode,
       isAccountModalOpen,
       isFollowedChannelsOpen,
       openAccountModal,
@@ -1570,6 +1638,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setYouTubeChannelHidden,
       setYouTubeChannelsHidden,
       setYouTubeChannelOrder,
+      setYouTubePlaylistSortMode,
       signOutGoogle,
       updateAppPrefs,
       youtubeError,

@@ -1,8 +1,11 @@
 export interface YouTubePreferencesSnapshot {
   hiddenChannelIds: string[];
   channelOrderIds: string[];
+  playlistSortMode: YouTubePlaylistSortMode;
   updatedAt: number;
 }
+
+export type YouTubePlaylistSortMode = 'modified' | 'random';
 
 const YOUTUBE_PREFERENCES_FILE_NAME = 'jhyanx_youtube_preferences_v1.json';
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
@@ -59,6 +62,7 @@ export async function syncYouTubePreferences(
   const local = normalizeSnapshot(localPreferences) || {
     hiddenChannelIds: [],
     channelOrderIds: [],
+    playlistSortMode: 'modified' as const,
     updatedAt: 0,
   };
   const remoteIsSelected = Boolean(remotePreferences && remotePreferences.updatedAt >= local.updatedAt);
@@ -125,6 +129,7 @@ function normalizeSnapshot(value: unknown): YouTubePreferencesSnapshot | null {
   return {
     hiddenChannelIds,
     channelOrderIds,
+    playlistSortMode: candidate.playlistSortMode === 'random' ? 'random' : 'modified',
     updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0,
   };
 }
