@@ -607,10 +607,18 @@ export function YouTubeMusicScreen({
   const [isPlayerMinimized, setIsPlayerMinimized] = useState(false);
   const [isMiniPlayerDismissed, setIsMiniPlayerDismissed] = useState(false);
   const [miniPlayerOffset, setMiniPlayerOffset] = useState({ x: 0, y: 0 });
+  const [miniPlayerWidthOverride, setMiniPlayerWidthOverride] = useState<number | null>(null);
   const previousActiveFilterRef = useRef(activeFilter);
   const playerOriginFilterRef = useRef<YtMoodFilter | null>(null);
   const restorePlayerFilterRef = useRef<YtMoodFilter | null>(null);
   const miniPlayerDragHandleRef = useRef<any>(null);
+  const miniPlayerPointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const miniPlayerPinchStateRef = useRef<{
+    pointerIds: [number, number];
+    startDistance: number;
+    startWidth: number;
+    lastWidth: number;
+  } | null>(null);
   const miniPlayerDragStateRef = useRef<{
     pointerId: number | null;
     startX: number;
@@ -3898,7 +3906,13 @@ export function YouTubeMusicScreen({
 
   const isMobileFloatingPlayer = supportsMobileFloatingPlayer && Boolean(activeMedia) && isPlayerMinimized && !isMiniPlayerDismissed;
   const isMobilePlayerHidden = supportsMobileFloatingPlayer && Boolean(activeMedia) && isPlayerMinimized && isMiniPlayerDismissed;
-  const miniPlayerWidth = Math.min(windowWidth - 24, 320, Math.max(220, windowWidth * 0.68));
+  const miniPlayerMaxWidth = Math.max(160, Math.min(windowWidth - 24, 420));
+  const miniPlayerMinWidth = Math.min(180, miniPlayerMaxWidth);
+  const miniPlayerDefaultWidth = Math.min(windowWidth - 24, 320, Math.max(220, windowWidth * 0.68));
+  const miniPlayerWidth = Math.max(
+    miniPlayerMinWidth,
+    Math.min(miniPlayerMaxWidth, miniPlayerWidthOverride ?? miniPlayerDefaultWidth)
+  );
   const miniPlayerHeight = miniPlayerWidth * (9 / 16) + 42;
   const miniPlayerBaseLeft = Math.max(12, windowWidth - miniPlayerWidth - 12);
   const miniPlayerBaseTop = Math.max(72, windowHeight - miniPlayerHeight - 112);
@@ -3910,17 +3924,55 @@ export function YouTubeMusicScreen({
 
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || (event.target as HTMLElement | null)?.closest?.('button,[role="button"]')) return;
-      miniPlayerDragStateRef.current = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        offsetX: miniPlayerOffsetRef.current.x,
-        offsetY: miniPlayerOffsetRef.current.y,
-      };
+      miniPlayerPointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (event.pointerType !== 'mouse' && miniPlayerPointersRef.current.size >= 2) {
+        const pointerIds = Array.from(miniPlayerPointersRef.current.keys()).slice(-2) as [number, number];
+        const first = miniPlayerPointersRef.current.get(pointerIds[0]);
+        const second = miniPlayerPointersRef.current.get(pointerIds[1]);
+        if (first && second) {
+          miniPlayerPinchStateRef.current = {
+            pointerIds,
+            startDistance: Math.max(1, Math.hypot(second.x - first.x, second.y - first.y)),
+            startWidth: miniPlayerWidth,
+            lastWidth: miniPlayerWidth,
+          };
+          miniPlayerDragStateRef.current.pointerId = null;
+        }
+      } else if (miniPlayerPointersRef.current.size === 1) {
+        miniPlayerDragStateRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          offsetX: miniPlayerOffsetRef.current.x,
+          offsetY: miniPlayerOffsetRef.current.y,
+        };
+      }
       handle.setPointerCapture?.(event.pointerId);
       event.preventDefault();
     };
     const onPointerMove = (event: PointerEvent) => {
+      const pointers = miniPlayerPointersRef.current;
+      if (pointers.has(event.pointerId)) pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const pinch = miniPlayerPinchStateRef.current;
+      if (pinch && pinch.pointerIds.includes(event.pointerId)) {
+        const first = pointers.get(pinch.pointerIds[0]);
+        const second = pointers.get(pinch.pointerIds[1]);
+        if (!first || !second) return;
+        const distance = Math.max(1, Math.hypot(second.x - first.x, second.y - first.y));
+        const nextWidth = Math.max(miniPlayerMinWidth, Math.min(miniPlayerMaxWidth, pinch.startWidth * distance / pinch.startDistance));
+        const widthDelta = nextWidth - pinch.lastWidth;
+        const heightDelta = widthDelta * (9 / 16);
+        const nextOffset = {
+          x: miniPlayerOffsetRef.current.x + widthDelta / 2,
+          y: miniPlayerOffsetRef.current.y + heightDelta / 2,
+        };
+        pinch.lastWidth = nextWidth;
+        miniPlayerOffsetRef.current = nextOffset;
+        setMiniPlayerOffset(nextOffset);
+        setMiniPlayerWidthOverride(nextWidth);
+        event.preventDefault();
+        return;
+      }
       const drag = miniPlayerDragStateRef.current;
       if (drag.pointerId !== event.pointerId) return;
       const minX = 10 - miniPlayerBaseLeft;
@@ -3935,8 +3987,27 @@ export function YouTubeMusicScreen({
       setMiniPlayerOffset(nextOffset);
     };
     const onPointerEnd = (event: PointerEvent) => {
-      if (miniPlayerDragStateRef.current.pointerId !== event.pointerId) return;
-      miniPlayerDragStateRef.current.pointerId = null;
+      const pointers = miniPlayerPointersRef.current;
+      const pinch = miniPlayerPinchStateRef.current;
+      pointers.delete(event.pointerId);
+      if (pinch?.pointerIds.includes(event.pointerId)) {
+        miniPlayerPinchStateRef.current = null;
+        const remaining = Array.from(pointers.entries())[0];
+        if (remaining) {
+          const [pointerId, point] = remaining;
+          miniPlayerDragStateRef.current = {
+            pointerId,
+            startX: point.x,
+            startY: point.y,
+            offsetX: miniPlayerOffsetRef.current.x,
+            offsetY: miniPlayerOffsetRef.current.y,
+          };
+        } else {
+          miniPlayerDragStateRef.current.pointerId = null;
+        }
+        return;
+      }
+      if (miniPlayerDragStateRef.current.pointerId === event.pointerId) miniPlayerDragStateRef.current.pointerId = null;
     };
 
     handle.addEventListener('pointerdown', onPointerDown);
@@ -3949,7 +4020,7 @@ export function YouTubeMusicScreen({
       handle.removeEventListener('pointerup', onPointerEnd);
       handle.removeEventListener('pointercancel', onPointerEnd);
     };
-  }, [isMobileFloatingPlayer, miniPlayerBaseLeft, miniPlayerBaseTop, miniPlayerHeight, miniPlayerWidth, windowHeight, windowWidth]);
+  }, [isMobileFloatingPlayer, miniPlayerBaseLeft, miniPlayerBaseTop, miniPlayerHeight, miniPlayerMaxWidth, miniPlayerMinWidth, miniPlayerWidth, windowHeight, windowWidth]);
   const isStickyMobilePlayer = isPhoneExperience && !compact && Boolean(activeMedia) && !isPlayerMinimized;
   const tabContrastColor = getContrastAccentColor(accentColor);
   const desktopMusicModeTabs = isDesktopWeb && !compact && (activeFilter === 'home' || isYouTubeSearchView) ? (
@@ -4217,6 +4288,20 @@ export function YouTubeMusicScreen({
         }}
         stickyHeaderIndices={isStickyMobilePlayer ? [1] : undefined}
       >
+        {Platform.OS === 'web' && isMobileWebFullscreen && activeMedia ? (
+          <View
+            pointerEvents="auto"
+            style={{
+              position: 'fixed',
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              zIndex: 9998,
+              backgroundColor: '#080A11',
+            } as any}
+          />
+        ) : null}
         <View key="youtube-leading-sections" style={isTvFullscreen && isTvEdition ? { display: 'none' } : undefined}>
           {!compact ? (
             <>
@@ -4254,12 +4339,12 @@ export function YouTubeMusicScreen({
                   { translateX: miniPlayerOffset.x },
                   { translateY: miniPlayerOffset.y },
                 ],
-                ...(Platform.OS === 'web' ? { transition: 'transform 100ms linear' } : null),
               } as any),
               isMobilePlayerHidden && ({ display: 'none' } as any),
             ]}
           >
           <View
+            ref={isMobileFloatingPlayer ? miniPlayerDragHandleRef : undefined}
             style={[
               styles.playerLayout,
               compact && styles.compactPlayerLayout,
@@ -4272,6 +4357,7 @@ export function YouTubeMusicScreen({
                 width: miniPlayerWidth,
                 alignSelf: 'stretch',
                 flexDirection: 'column',
+                position: 'relative',
               },
               !compact && (Platform.OS === 'web' || isTvEdition) && {
                 width: isTvFullscreen && isTvEdition ? windowWidth : isMobileFloatingPlayer ? miniPlayerWidth : isStickyMobilePlayer ? windowWidth : webVideoWidth,
@@ -4352,7 +4438,6 @@ export function YouTubeMusicScreen({
           >
             {isMobileFloatingPlayer && activeMedia ? (
               <View
-                ref={miniPlayerDragHandleRef}
                 style={{
                   minHeight: 42,
                   flexDirection: 'row',
@@ -4932,6 +5017,36 @@ export function YouTubeMusicScreen({
                 </>
               ) : null}
             </View>
+            {isMobileFloatingPlayer ? (
+              <>
+                <View
+                  pointerEvents="auto"
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: 42,
+                    bottom: 0,
+                    width: 18,
+                    zIndex: 20,
+                    backgroundColor: 'transparent',
+                    ...(Platform.OS === 'web' ? { touchAction: 'none', cursor: 'ew-resize' } : null),
+                  } as any}
+                ><View pointerEvents="none" style={{ position: 'absolute', left: 3, top: '50%', width: 3, height: 30, marginTop: -15, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.38)' }} /></View>
+                <View
+                  pointerEvents="auto"
+                  style={{
+                    position: 'absolute',
+                    right: 0,
+                    top: 42,
+                    bottom: 0,
+                    width: 18,
+                    zIndex: 20,
+                    backgroundColor: 'transparent',
+                    ...(Platform.OS === 'web' ? { touchAction: 'none', cursor: 'ew-resize' } : null),
+                  } as any}
+                ><View pointerEvents="none" style={{ position: 'absolute', right: 3, top: '50%', width: 3, height: 30, marginTop: -15, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.38)' }} /></View>
+              </>
+            ) : null}
 
             {isPhoneExperience && !compact ? (
               <View
@@ -6584,20 +6699,6 @@ export function YouTubeMusicScreen({
         </> : null}
         {!isMobileWebFullscreen ? playlistFollowedArtistsSection : null}
       </ScrollView>
-      {Platform.OS === 'web' && isMobileWebFullscreen && activeMedia ? (
-        <View
-          pointerEvents="auto"
-          style={{
-            position: 'fixed',
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-            zIndex: 9998,
-            backgroundColor: '#080A11',
-          } as any}
-        />
-      ) : null}
       {Platform.OS === 'web' && isMobileWebFullscreen && activeMedia ? (
         <View
           pointerEvents="box-none"
