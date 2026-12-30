@@ -26,6 +26,9 @@ export interface YouTubePlaylistItem {
   title: string;
   itemCount: number;
   thumbnailUrl: string;
+  coverImages?: string[];
+  ownerTitle?: string;
+  publishedAt?: string;
   url: string;
   embedUrl: string;
 }
@@ -361,19 +364,63 @@ export async function fetchYouTubeLikedVideos(
 export async function fetchYouTubePlaylists(
   accessToken: string
 ): Promise<YouTubePlaylistItem[]> {
-  const data = await fetchJsonWithAuth(
-    'https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&maxResults=25',
-    accessToken
-  );
-  const items: any[] = data.items || [];
-  return items.map((item) => ({
+  const items: any[] = [];
+  let pageToken = '';
+  let pages = 0;
+  do {
+    const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const data = await fetchJsonWithAuth(
+      `https://www.googleapis.com/youtube/v3/playlists?part=snippet,status,contentDetails&mine=true&maxResults=50${pageParam}`,
+      accessToken
+    );
+    if (Array.isArray(data.items)) items.push(...data.items);
+    pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
+    pages += 1;
+  } while (pageToken && pages < 20);
+
+  // YouTube's special library collections are not user-created playlists.
+  // Exclude them so the dedicated Likes section remains the only place for them.
+  const playlists = items.filter((item) => {
+    const id = String(item.id || '').toUpperCase();
+    return !/^(LL|LM|WL|FL)$/.test(id);
+  });
+  const results: YouTubePlaylistItem[] = playlists.map((item) => ({
     id: item.id,
     title: item.snippet?.title || 'Playlist',
     itemCount: item.contentDetails?.itemCount ?? 0,
     thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
+    ownerTitle: item.snippet?.channelTitle || undefined,
+    publishedAt: item.snippet?.publishedAt || undefined,
     url: `https://www.youtube.com/playlist?list=${item.id}`,
     embedUrl: `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(item.id)}&playsinline=1&origin=https://com.pulsebeat.personalplayer`,
   }));
+
+  // Build the 2×2 playlist artwork from the first four current items. Keep the
+  // list request and preview calls bounded so a large account does not fan out
+  // dozens of authenticated requests at once.
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < results.length) {
+      const index = nextIndex++;
+      const playlist = results[index];
+      try {
+        const preview = await fetchJsonWithAuth(
+          `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${encodeURIComponent(playlist.id)}&maxResults=4`,
+          accessToken
+        );
+        const covers = (Array.isArray(preview.items) ? preview.items : [])
+          .map((entry: any) => pickThumbnail(entry.snippet?.thumbnails))
+          .filter((uri: string) => Boolean(uri))
+          .slice(0, 4);
+        results[index] = { ...playlist, coverImages: covers };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'SESSION_EXPIRED') throw error;
+        results[index] = { ...playlist, coverImages: [] };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, results.length) }, () => worker()));
+  return results;
 }
 
 export async function fetchYouTubePlaylistVideos(

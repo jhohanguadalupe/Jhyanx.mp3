@@ -1231,7 +1231,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 };
                 setGoogleProfile(cached.profile || parsed.googleProfile);
                 if (Array.isArray(cached.likedVideos)) setYoutubeLikedVideos(cached.likedVideos);
-                if (Array.isArray(cached.playlists)) setYoutubePlaylists(cached.playlists);
+                // On web, playlist data is refreshed from the authenticated
+                // YouTube account before it is shown. Cached copies can keep
+                // playlists that the user already deleted in another browser.
+                if (Platform.OS !== 'web' && Array.isArray(cached.playlists)) setYoutubePlaylists(cached.playlists);
                 if (Array.isArray(cached.subscriptions)) setYoutubeSubscriptions(cached.subscriptions);
                 const cachedMixRaw = await AsyncStorage.getItem(
                   `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${parsed.googleProfile.id}`

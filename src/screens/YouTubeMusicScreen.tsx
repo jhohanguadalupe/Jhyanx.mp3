@@ -110,6 +110,13 @@ function getContrastAccentColor(hex: string): string {
   return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
 }
 
+function formatPlaybackTime(seconds: number): string {
+  const safeSeconds = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const minutes = Math.floor(safeSeconds / 60);
+  const remainder = safeSeconds % 60;
+  return `${minutes}:${String(remainder).padStart(2, '0')}`;
+}
+
 function extractEmbedVideoId(embedUrl: string): string | null {
   const match = embedUrl.match(/\/embed\/([A-Za-z0-9_-]{11})(?:[?/#]|$)/);
   return match ? match[1] : null;
@@ -586,6 +593,10 @@ export function YouTubeMusicScreen({
   const [shuffledPlaylistVideos, setShuffledPlaylistVideos] = useState<YouTubeVideoItem[]>([]);
   const [isPlaylistSortMenuOpen, setIsPlaylistSortMenuOpen] = useState(false);
   const [isMobileWebFullscreen, setIsMobileWebFullscreen] = useState(false);
+  const [playerViewMode, setPlayerViewMode] = useState<'video' | 'lyrics' | 'split'>('video');
+  const [expandedPlayerPosition, setExpandedPlayerPosition] = useState(0);
+  const [progressTrackWidth, setProgressTrackWidth] = useState(0);
+  const playerTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const [busyInner, setBusyInner] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>(initialWebViewState.filter);
@@ -670,6 +681,15 @@ export function YouTubeMusicScreen({
   const backgroundPlayback = appPrefs.youtubeBackgroundPlayback;
   const [isYoutubePlaying, setIsYoutubePlaying] = useState(false);
   const [hasStartedPlayback, setHasStartedPlayback] = useState(false);
+  useEffect(() => {
+    if (!isMobileWebFullscreen || !activeMedia) return;
+    const updatePosition = () => {
+      setExpandedPlayerPosition(Math.max(0, playbackPositionRef.current || 0));
+    };
+    updatePosition();
+    const timer = setInterval(updatePosition, 750);
+    return () => clearInterval(timer);
+  }, [activeMedia?.id, isMobileWebFullscreen]);
   const [isCompactPlayerDismissed, setIsCompactPlayerDismissed] = useState(false);
   const canBackgroundPlay = false;
   const [wvFreeze, setWvFreeze] = useState<{ media: ActivePlayerMedia; nonce: number } | null>(null);
@@ -1727,26 +1747,56 @@ export function YouTubeMusicScreen({
     selectedPlaylist?.id,
   ]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !isPhoneExperience || !activeMedia) return;
+    const wrap = webPlayerWrapRef.current as any;
+    if (!wrap?.addEventListener) return;
+    const onTouchStart = (event: any) => {
+      const touch = event.touches?.[0];
+      if (!touch) return;
+      playerTouchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    };
+    const onTouchEnd = (event: any) => {
+      const start = playerTouchStartRef.current;
+      const touch = event.changedTouches?.[0];
+      playerTouchStartRef.current = null;
+      if (!start || !touch) return;
+      const deltaX = touch.clientX - start.x;
+      const deltaY = touch.clientY - start.y;
+      if (Math.abs(deltaY) < 75 || Math.abs(deltaY) < Math.abs(deltaX) * 1.2) return;
+      if (deltaY < 0 && !isMobileWebFullscreen) {
+        setPlayerViewMode('video');
+        setIsMobileWebFullscreen(true);
+      } else if (deltaY > 0 && isMobileWebFullscreen) {
+        setPlayerViewMode('video');
+        setIsMobileWebFullscreen(false);
+      }
+    };
+    wrap.addEventListener('touchstart', onTouchStart, { passive: true });
+    wrap.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      wrap.removeEventListener('touchstart', onTouchStart);
+      wrap.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [activeMedia?.id, isMobileWebFullscreen, isPhoneExperience]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !googleAccessToken || typeof document === 'undefined') return;
+    let lastRefreshAt = Date.now();
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - lastRefreshAt < 45_000) return;
+      lastRefreshAt = Date.now();
+      void refreshYouTubePreferences().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => document.removeEventListener('visibilitychange', refreshWhenVisible);
+  }, [googleAccessToken, refreshYouTubePreferences]);
+
   const toggleMobileWebFullscreen = useCallback(() => {
     if (Platform.OS !== 'web') return;
-    const wrap = webPlayerWrapRef.current as any;
-    const doc = typeof document !== 'undefined' ? (document as any) : null;
-    if (doc?.fullscreenElement || doc?.webkitFullscreenElement) {
-      (doc.exitFullscreen || doc.webkitExitFullscreen)?.call(doc).catch?.(() => {});
-      setIsMobileWebFullscreen(false);
-      return;
-    }
-    if (!isMobileWebFullscreen && wrap) {
-      const req = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
-      if (typeof req === 'function') {
-        Promise.resolve(req.call(wrap)).catch(() => {
-          setIsMobileWebFullscreen(true);
-        });
-        return;
-      }
-    }
+    setPlayerViewMode('video');
     setIsMobileWebFullscreen((prev) => !prev);
-  }, [isMobileWebFullscreen]);
+  }, []);
 
   const visibleSearchResults = orderedSearchResults
     ? visibleYoutubeItems('search', orderedSearchResults)
@@ -1757,6 +1807,86 @@ export function YouTubeMusicScreen({
   const visibleRecommended = visibleYoutubeItems('mix', effectiveYoutubeRecommended);
   const visibleLikes = visibleYoutubeItems('likes', displayedLikes);
   const visibleBookmarks = visibleYoutubeItems('saved', youtubeBookmarks);
+  const playlistCardWidth = isDesktopWeb
+    ? Math.min(224, Math.max(160, (windowWidth - 170) / 4))
+    : Math.max(132, (windowWidth - 48 * interfaceSizeScale) / 2);
+  const renderPlaylistArtwork = (playlist: YouTubePlaylistItem, size: number) => {
+    const covers = playlist.coverImages?.slice(0, 4) ?? [];
+    const fallback = covers.length === 0 ? playlist.thumbnailUrl : '';
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          overflow: 'hidden',
+          borderRadius: 12 * interfaceSizeScale,
+          backgroundColor: '#171923',
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.10)',
+          marginBottom: 8 * interfaceSizeScale,
+        }}
+      >
+        {[0, 1, 2, 3].map((index) => {
+          const uri = covers[index] || (index === 0 ? fallback : '');
+          return uri ? (
+            <Image
+              key={`${playlist.id}-cover-${index}`}
+              source={{ uri }}
+              resizeMode="cover"
+              style={{
+                width: '50%',
+                height: '50%',
+                borderWidth: 0.5,
+                borderColor: 'rgba(8,10,16,0.6)',
+              }}
+            />
+          ) : (
+            <View
+              key={`${playlist.id}-cover-empty-${index}`}
+              style={{
+                width: '50%',
+                height: '50%',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: index % 2 === 0 ? '#171923' : '#1D202B',
+              }}
+            >
+              <Ionicons name="musical-notes" size={18 * interfaceSizeScale} color={COLORS.textMuted} />
+            </View>
+          );
+        })}
+      </View>
+    );
+  };
+  const renderPlaylistGridCard = (playlist: YouTubePlaylistItem) => (
+    <TouchableOpacity
+      key={playlist.id}
+      style={[
+        styles.playlistGridCard,
+        {
+          width: playlistCardWidth,
+          padding: 9 * interfaceSizeScale,
+          borderRadius: 14 * interfaceSizeScale,
+        },
+      ]}
+      onPress={() => handleOpenPlaylist(playlist)}
+      accessibilityRole="button"
+      accessibilityLabel={`Abrir playlist ${playlist.title}`}
+    >
+      {renderPlaylistArtwork(playlist, playlistCardWidth - 18 * interfaceSizeScale)}
+      <Text style={[styles.playlistTitle, { fontSize: 13.5 * interfaceSizeScale }]} numberOfLines={2}>
+        {playlist.title}
+      </Text>
+      <Text style={[styles.playlistOwner, { fontSize: 11.5 * interfaceSizeScale }]} numberOfLines={1}>
+        {playlist.ownerTitle || googleProfile?.name || 'Tu cuenta'}
+      </Text>
+      <Text style={[styles.playlistCount, { fontSize: 11 * interfaceSizeScale }]}>
+        Playlist • {playlist.itemCount} pistas
+      </Text>
+    </TouchableOpacity>
+  );
 
   const youtubePlaylistSection = !isPhoneExperience && activeFilter === 'playlists' && !selectedPlaylist ? (
     <View ref={playlistSectionRef} style={[styles.section, { marginBottom: 22 * interfaceSizeScale }]}>
@@ -1784,13 +1914,7 @@ export function YouTubeMusicScreen({
                 accessibilityRole="button"
                 accessibilityLabel={`Abrir playlist ${pl.title}`}
               >
-                {pl.thumbnailUrl ? (
-                  <Image source={{ uri: pl.thumbnailUrl }} style={[styles.playlistThumb, { width: 142 * interfaceSizeScale, height: 142 * interfaceSizeScale, borderRadius: 14 * interfaceSizeScale, marginBottom: 8 * interfaceSizeScale }]} />
-                ) : (
-                  <View style={[styles.playlistThumb, styles.thumbFallback, { width: 142 * interfaceSizeScale, height: 142 * interfaceSizeScale, borderRadius: 14 * interfaceSizeScale, marginBottom: 8 * interfaceSizeScale }]}>
-                    <Ionicons name="musical-notes" size={30 * interfaceSizeScale} color="#FFF" />
-                  </View>
-                )}
+                {renderPlaylistArtwork(pl, 142 * interfaceSizeScale)}
                 <Text style={styles.playlistTitle} numberOfLines={2}>{pl.title}</Text>
                 <Text style={styles.playlistCount}>{pl.itemCount} canciones</Text>
               </TouchableOpacity>
@@ -1801,20 +1925,9 @@ export function YouTubeMusicScreen({
       ) : null}
       {isPlaylistSectionExpanded && activeFilter === 'playlists' ? (
         <>
-          {visibleYoutubePlaylists.map((pl) => (
-            <TouchableOpacity key={pl.id} style={[styles.trackRow, { paddingVertical: 9 * interfaceSizeScale, paddingHorizontal: 10 * interfaceSizeScale, borderRadius: 16 * interfaceSizeScale, marginBottom: 7 * interfaceSizeScale }]} onPress={() => handleOpenPlaylist(pl)}>
-              {pl.thumbnailUrl ? (
-                <Image source={{ uri: pl.thumbnailUrl }} style={[styles.rowThumb, { width: 54 * interfaceSizeScale, height: 54 * interfaceSizeScale, borderRadius: 10 * interfaceSizeScale }]} />
-              ) : (
-                <View style={[styles.rowThumb, styles.thumbFallback, { width: 54 * interfaceSizeScale, height: 54 * interfaceSizeScale, borderRadius: 10 * interfaceSizeScale }]}><Ionicons name="albums" size={20 * interfaceSizeScale} color="#FFF" /></View>
-              )}
-              <View style={styles.rowMeta}>
-                <Text style={styles.rowTitle} numberOfLines={1}>{pl.title}</Text>
-                <Text style={styles.rowSub}>Playlist • {pl.itemCount} elementos</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18 * interfaceSizeScale} color={COLORS.textMuted} />
-            </TouchableOpacity>
-          ))}
+          <View style={[styles.playlistGrid, { gap: 10 * interfaceSizeScale }]}>
+            {visibleYoutubePlaylists.map(renderPlaylistGridCard)}
+          </View>
           {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
         </>
       ) : null}
@@ -1946,44 +2059,9 @@ export function YouTubeMusicScreen({
   const phonePlaylistSection = isPhoneExperience && activeFilter === 'playlists' && !selectedPlaylist ? (
     <View style={[styles.section, { marginBottom: 12 * interfaceSizeScale }]}>
       <Text style={[styles.sectionTitle, { marginBottom: 10 * interfaceSizeScale }]}>Tus Playlists</Text>
-      {visibleYoutubePlaylists.map((playlist) => (
-        <TouchableOpacity
-          key={playlist.id}
-          style={[styles.trackRow, {
-            paddingVertical: 9 * interfaceSizeScale,
-            paddingHorizontal: 10 * interfaceSizeScale,
-            borderRadius: 16 * interfaceSizeScale,
-            marginBottom: 7 * interfaceSizeScale,
-          }]}
-          onPress={() => handleOpenPlaylist(playlist)}
-          accessibilityRole="button"
-          accessibilityLabel={`Abrir playlist ${playlist.title}`}
-        >
-          {playlist.thumbnailUrl ? (
-            <Image
-              source={{ uri: playlist.thumbnailUrl }}
-              style={[styles.rowThumb, {
-                width: 54 * interfaceSizeScale,
-                height: 54 * interfaceSizeScale,
-                borderRadius: 10 * interfaceSizeScale,
-              }]}
-            />
-          ) : (
-            <View style={[styles.rowThumb, styles.thumbFallback, {
-              width: 54 * interfaceSizeScale,
-              height: 54 * interfaceSizeScale,
-              borderRadius: 10 * interfaceSizeScale,
-            }]}>
-              <Ionicons name="albums" size={20 * interfaceSizeScale} color="#FFF" />
-            </View>
-          )}
-          <View style={styles.rowMeta}>
-            <Text style={styles.rowTitle} numberOfLines={1}>{playlist.title}</Text>
-            <Text style={styles.rowSub}>Playlist • {playlist.itemCount} elementos</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18 * interfaceSizeScale} color={COLORS.textMuted} />
-        </TouchableOpacity>
-      ))}
+      <View style={[styles.playlistGrid, { gap: 10 * interfaceSizeScale }]}>
+        {visibleYoutubePlaylists.map(renderPlaylistGridCard)}
+      </View>
       {visibleYoutubePlaylists.length === 0 ? (
         <Text style={styles.mobileWebEmptyText}>
           {youtubeLoading ? 'Cargando tus playlists…' : 'No hay playlists disponibles en esta cuenta.'}
@@ -4131,6 +4209,19 @@ export function YouTubeMusicScreen({
                   />
                 </TouchableOpacity>
               ) : null}
+              {Platform.OS === 'web' && isDesktopWeb && !compact && !isTvEdition ? (
+                <TouchableOpacity
+                  style={[styles.playerNavBtn, { width: 34, height: 34, borderRadius: 17, marginLeft: 8 }]}
+                  onPress={() => {
+                    setPlayerViewMode('video');
+                    setIsMobileWebFullscreen(true);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Abrir reproductor a pantalla completa"
+                >
+                  <Ionicons name="expand" size={17} color="#FFFFFF" />
+                </TouchableOpacity>
+              ) : null}
             </View>
             ) : null}
 
@@ -6196,6 +6287,213 @@ export function YouTubeMusicScreen({
         </> : null}
         {playlistFollowedArtistsSection}
       </ScrollView>
+      {Platform.OS === 'web' && isMobileWebFullscreen && activeMedia ? (
+        <View
+          pointerEvents="box-none"
+          style={{
+            position: 'fixed',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            zIndex: 10000,
+          } as any}
+        >
+          <View
+            pointerEvents="auto"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              minHeight: 62,
+              paddingHorizontal: 14 * interfaceSizeScale,
+              paddingTop: 12 * interfaceSizeScale,
+              paddingBottom: 10 * interfaceSizeScale,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              backgroundColor: 'rgba(8, 10, 17, 0.88)',
+              borderBottomWidth: 1,
+              borderBottomColor: `${accentColor}55`,
+              backdropFilter: 'blur(18px)',
+            } as any}
+          >
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ color: '#FFFFFF', fontSize: 14 * interfaceSizeScale, fontWeight: '800' }} numberOfLines={1}>
+                {activeMedia.title}
+              </Text>
+              <Text style={{ color: COLORS.textSecondary, fontSize: 11 * interfaceSizeScale, marginTop: 2 }} numberOfLines={1}>
+                {activeMedia.subtitle}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 * interfaceSizeScale }}>
+              {(isDesktopWeb
+                ? ([
+                    ['video', 'Video'],
+                    ['lyrics', 'Letra'],
+                    ['split', 'Video y letra'],
+                  ] as const)
+                : ([['video', 'Video'], ['lyrics', 'Letra']] as const)
+              ).map(([mode, label]) => {
+                const selected = playerViewMode === mode;
+                return (
+                  <TouchableOpacity
+                    key={mode}
+                    onPress={() => setPlayerViewMode(mode)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={label}
+                    style={{
+                      paddingHorizontal: (isDesktopWeb ? 12 : 10) * interfaceSizeScale,
+                      paddingVertical: 8 * interfaceSizeScale,
+                      borderRadius: 11 * interfaceSizeScale,
+                      borderWidth: 1,
+                      borderColor: selected ? `${accentColor}CC` : 'rgba(255,255,255,0.16)',
+                      backgroundColor: selected ? `${accentColor}25` : 'rgba(255,255,255,0.06)',
+                    }}
+                  >
+                    <Text style={{ color: selected ? accentColor : '#FFFFFF', fontSize: 11.5 * interfaceSizeScale, fontWeight: '800' }}>
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity
+                onPress={() => {
+                  setPlayerViewMode('video');
+                  setIsMobileWebFullscreen(false);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar pantalla completa"
+                style={{ width: 36, height: 36, marginLeft: 3, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.10)' }}
+              >
+                <Ionicons name="contract" size={19} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {playerViewMode === 'lyrics' || playerViewMode === 'split' ? (
+            <View
+              pointerEvents="auto"
+              style={{
+                position: 'absolute',
+                top: isDesktopWeb ? 62 : 62,
+                bottom: 92,
+                left: 0,
+                width: playerViewMode === 'split' && isDesktopWeb ? '50%' : '100%',
+                paddingHorizontal: 24 * interfaceSizeScale,
+                paddingVertical: 24 * interfaceSizeScale,
+                justifyContent: 'center',
+                backgroundColor: playerViewMode === 'split' && isDesktopWeb
+                  ? 'rgba(10, 12, 20, 0.96)'
+                  : 'rgba(10, 12, 20, 0.98)',
+                borderRightWidth: playerViewMode === 'split' && isDesktopWeb ? 1 : 0,
+                borderRightColor: `${accentColor}55`,
+              } as any}
+            >
+              <Text style={{ color: accentColor, fontSize: 12 * interfaceSizeScale, fontWeight: '900', letterSpacing: 1.2, marginBottom: 12 }}>
+                LETRA
+              </Text>
+              <Text style={{ color: '#FFFFFF', fontSize: 21 * interfaceSizeScale, lineHeight: 29 * interfaceSizeScale, fontWeight: '800' }} numberOfLines={3}>
+                {activeMedia.title}
+              </Text>
+              <Text style={{ color: COLORS.textSecondary, fontSize: 14 * interfaceSizeScale, marginTop: 6 }} numberOfLines={1}>
+                {activeMedia.subtitle}
+              </Text>
+              <Text style={{ color: COLORS.textMuted, fontSize: 13 * interfaceSizeScale, lineHeight: 20 * interfaceSizeScale, marginTop: 24, maxWidth: 520 }}>
+                La letra disponible se consulta directamente en YouTube Music.
+              </Text>
+              <TouchableOpacity
+                onPress={() => void Linking.openURL(`https://music.youtube.com/watch?v=${encodeURIComponent(activeMedia.id)}`)}
+                accessibilityRole="button"
+                accessibilityLabel="Abrir la canción en YouTube Music"
+                style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 18, paddingHorizontal: 16, paddingVertical: 11, borderRadius: 12, borderWidth: 1, borderColor: `${accentColor}88`, backgroundColor: `${accentColor}20` }}
+              >
+                <Ionicons name="open-outline" size={17} color={accentColor} />
+                <Text style={{ color: accentColor, fontSize: 13 * interfaceSizeScale, fontWeight: '800' }}>Ver letra en YouTube Music</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          <View
+            pointerEvents="auto"
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              paddingHorizontal: 18 * interfaceSizeScale,
+              paddingTop: 11 * interfaceSizeScale,
+              paddingBottom: 14 * interfaceSizeScale,
+              backgroundColor: 'rgba(8, 10, 17, 0.92)',
+              borderTopWidth: 1,
+              borderTopColor: `${accentColor}44`,
+              backdropFilter: 'blur(18px)',
+            } as any}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
+              <Text style={{ color: COLORS.textSecondary, fontSize: 11 * interfaceSizeScale }}>{formatPlaybackTime(expandedPlayerPosition)}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontSize: 11 * interfaceSizeScale }}>
+                {activeMedia.durationSeconds ? formatPlaybackTime(activeMedia.durationSeconds) : '--:--'}
+              </Text>
+            </View>
+            <View
+              onLayout={(event) => setProgressTrackWidth(event.nativeEvent.layout.width)}
+              style={{ height: 20, justifyContent: 'center', marginBottom: 5 }}
+            >
+              <TouchableOpacity
+                activeOpacity={1}
+                onPress={(event: any) => {
+                  const duration = activeMedia.durationSeconds || 0;
+                  if (!duration) return;
+                  const x = Math.max(0, Math.min(progressTrackWidth, event.nativeEvent.locationX || 0));
+                  const target = duration * (x / Math.max(1, progressTrackWidth));
+                  setExpandedPlayerPosition(target);
+                  sendYouTubeSeek(target);
+                }}
+                accessibilityRole="adjustable"
+                accessibilityLabel="Posición de reproducción"
+                style={{ height: 20, justifyContent: 'center' }}
+              >
+                <View style={{ height: 4, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.27)' }} />
+                <View style={{ position: 'absolute', left: 0, height: 4, width: `${activeMedia.durationSeconds ? Math.min(100, (expandedPlayerPosition / activeMedia.durationSeconds) * 100) : 0}%`, borderRadius: 3, backgroundColor: accentColor }} />
+              </TouchableOpacity>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 16 * interfaceSizeScale }}>
+              <TouchableOpacity onPress={() => seekYouTubeByDelta(-10)} accessibilityRole="button" accessibilityLabel="Retroceder 10 segundos" style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="play-back" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+              {ytQueue.length > 1 ? (
+                <TouchableOpacity onPress={playPrevYoutube} accessibilityRole="button" accessibilityLabel="Canción anterior" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+                  <Ionicons name="play-skip-back" size={21} color="#FFFFFF" />
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                onPress={() => {
+                  const nextPlaying = !isYoutubePlaying;
+                  sendYouTubeCommand(nextPlaying ? 'playVideo' : 'pauseVideo');
+                  setIsYoutubePlaying(nextPlaying);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={isYoutubePlaying ? 'Pausar' : 'Reproducir'}
+                style={{ width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: accentColor }}
+              >
+                <Ionicons name={isYoutubePlaying ? 'pause' : 'play'} size={22} color="#071117" />
+              </TouchableOpacity>
+              {ytQueue.length > 1 ? (
+                <TouchableOpacity onPress={() => void playNextYoutube()} accessibilityRole="button" accessibilityLabel="Siguiente canción" style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+                  <Ionicons name="play-skip-forward" size={21} color="#FFFFFF" />
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity onPress={() => seekYouTubeByDelta(10)} accessibilityRole="button" accessibilityLabel="Adelantar 10 segundos" style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="play-forward" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      ) : null}
       {Platform.OS === 'web' && isPhoneExperience && !compact && activeMedia && !isMobileWebFullscreen ? (
         <TouchableOpacity
           onPress={handleLocateCurrentTrack}
@@ -7529,6 +7827,18 @@ const styles = StyleSheet.create({
   playlistCard: {
     width: 142,
   },
+  playlistGrid: {
+    width: '100%',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+  },
+  playlistGridCard: {
+    backgroundColor: 'rgba(18, 20, 30, 0.82)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.10)',
+    overflow: 'hidden',
+  },
   playlistThumb: {
     width: 142,
     height: 142,
@@ -7544,6 +7854,10 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13.5,
     fontWeight: '700',
+  },
+  playlistOwner: {
+    color: COLORS.textSecondary,
+    marginTop: 3,
   },
   playlistCount: {
     color: COLORS.textMuted,
