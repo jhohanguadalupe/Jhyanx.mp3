@@ -4884,10 +4884,11 @@ export function YouTubeMusicScreen({
                     style={{
                       position: 'absolute',
                       left: 0,
-                      top: '22%',
-                      bottom: '26%',
+                      top: isPhoneExperience ? '12%' : '22%',
+                      bottom: isPhoneExperience ? '14%' : '26%',
                       width: '24%',
                       zIndex: 4,
+                      ...(Platform.OS === 'web' && isPhoneExperience ? { touchAction: 'none' } : null),
                     }}
                   />
                   <TouchableOpacity
@@ -4898,10 +4899,11 @@ export function YouTubeMusicScreen({
                     style={{
                       position: 'absolute',
                       right: 0,
-                      top: '22%',
-                      bottom: '26%',
+                      top: isPhoneExperience ? '12%' : '22%',
+                      bottom: isPhoneExperience ? '14%' : '26%',
                       width: '24%',
                       zIndex: 4,
+                      ...(Platform.OS === 'web' && isPhoneExperience ? { touchAction: 'none' } : null),
                     }}
                   />
                   {Platform.OS === 'web' && isMobileWebFullscreen ? (
@@ -6582,6 +6584,20 @@ export function YouTubeMusicScreen({
         </> : null}
         {!isMobileWebFullscreen ? playlistFollowedArtistsSection : null}
       </ScrollView>
+      {Platform.OS === 'web' && isMobileWebFullscreen && activeMedia ? (
+        <View
+          pointerEvents="auto"
+          style={{
+            position: 'fixed',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            zIndex: 9998,
+            backgroundColor: '#080A11',
+          } as any}
+        />
+      ) : null}
       {Platform.OS === 'web' && isMobileWebFullscreen && activeMedia ? (
         <View
           pointerEvents="box-none"
