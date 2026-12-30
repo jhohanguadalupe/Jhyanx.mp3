@@ -808,3 +808,6 @@ if (!audioModuleSource.includes('Function("setEqualizer") { playlist: AudioPlayl
     audioModuleSource.slice(playlistPlayFunction);
   fs.writeFileSync(audioModulePath, audioModuleSource);
 }
+
+const { applyAudioSessionBridge } = require('./audio-session-bridge');
+applyAudioSessionBridge(expoAudioRoot);

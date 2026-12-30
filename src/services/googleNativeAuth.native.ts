@@ -14,8 +14,8 @@ export function configureNativeGoogleSignIn(webClientId: string): void {
 
   GoogleSignin.configure({
     webClientId: cleanId,
-    // Required for YouTube likes/dislikes and channel subscriptions in the app.
-    scopes: [YOUTUBE_READ_SCOPE, YOUTUBE_WRITE_SCOPE],
+    // Required for YouTube likes/dislikes, channel subscriptions, and Drive appData summary sync.
+    scopes: [YOUTUBE_READ_SCOPE, YOUTUBE_WRITE_SCOPE, DRIVE_APPDATA_SCOPE],
     offlineAccess: false,
   });
   configuredClientId = cleanId;
@@ -65,9 +65,18 @@ export async function refreshNativeGoogleAccessToken(
 export async function requestGoogleDriveAppDataAccess(webClientId: string): Promise<string | null> {
   configureNativeGoogleSignIn(webClientId);
   try {
+    const prevTokens = await GoogleSignin.getTokens().catch(() => null);
+    if (prevTokens?.accessToken) {
+      await GoogleSignin.clearCachedAccessToken(prevTokens.accessToken).catch(() => {});
+    }
     const response = await GoogleSignin.addScopes({ scopes: [DRIVE_APPDATA_SCOPE] });
     if (response?.type !== 'success') return null;
     const tokens = await GoogleSignin.getTokens();
+    if (tokens.accessToken && prevTokens?.accessToken && tokens.accessToken === prevTokens.accessToken) {
+      await GoogleSignin.clearCachedAccessToken(tokens.accessToken).catch(() => {});
+      const refreshed = await GoogleSignin.getTokens();
+      return refreshed.accessToken || null;
+    }
     return tokens.accessToken || null;
   } catch {
     return null;

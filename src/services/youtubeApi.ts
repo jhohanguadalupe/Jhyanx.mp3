@@ -1,3 +1,45 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const YT_MEM_CACHE = new Map<string, { cachedAt: number; items: YouTubeVideoItem[] }>();
+const YT_PLAYLIST_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const YT_SEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
+
+async function readCachedVideos(
+  key: string,
+  ttlMs: number
+): Promise<{ fresh: YouTubeVideoItem[] | null; stale: YouTubeVideoItem[] | null }> {
+  const mem = YT_MEM_CACHE.get(key);
+  if (mem && Array.isArray(mem.items) && mem.items.length > 0) {
+    return {
+      fresh: Date.now() - mem.cachedAt <= ttlMs ? mem.items : null,
+      stale: mem.items,
+    };
+  }
+  try {
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw) return { fresh: null, stale: null };
+    const parsed = JSON.parse(raw) as { cachedAt?: number; items?: YouTubeVideoItem[] };
+    if (!parsed || !Array.isArray(parsed.items) || parsed.items.length === 0) {
+      return { fresh: null, stale: null };
+    }
+    const cachedAt = Number(parsed.cachedAt) || 0;
+    YT_MEM_CACHE.set(key, { cachedAt, items: parsed.items });
+    return {
+      fresh: Date.now() - cachedAt <= ttlMs ? parsed.items : null,
+      stale: parsed.items,
+    };
+  } catch {
+    return { fresh: null, stale: null };
+  }
+}
+
+async function writeCachedVideos(key: string, items: YouTubeVideoItem[]): Promise<void> {
+  if (!Array.isArray(items) || items.length === 0) return;
+  const payload = { cachedAt: Date.now(), items };
+  YT_MEM_CACHE.set(key, payload);
+  await AsyncStorage.setItem(key, JSON.stringify(payload)).catch(() => {});
+}
+
 export interface GoogleUserProfile {
   id: string;
   name: string;
@@ -225,6 +267,9 @@ async function fetchJsonWithAuth(url: string, accessToken: string) {
     if (res.status === 401) {
       throw new Error('SESSION_EXPIRED');
     }
+    if (/quotaExceeded|dailyLimitExceeded|exceeded\s+your/i.test(errBody)) {
+      throw new Error('YOUTUBE_API_QUOTA_EXCEEDED');
+    }
     throw new Error(
       `Error ${res.status} al consultar YouTube API${errBody ? `: ${errBody.slice(0, 140)}` : ''}`
     );
@@ -382,7 +427,7 @@ export async function fetchYouTubePlaylists(
   // Exclude them so the dedicated Likes section remains the only place for them.
   const playlists = items.filter((item) => {
     const id = String(item.id || '').toUpperCase();
-    return !/^(LL|LM|WL|FL)$/.test(id);
+    return !/^(LL|LM|WL|FL)/.test(id);
   });
   const results: YouTubePlaylistItem[] = playlists.map((item) => ({
     id: item.id,
@@ -425,46 +470,68 @@ export async function fetchYouTubePlaylists(
 
 export async function fetchYouTubePlaylistVideos(
   accessToken: string,
-  playlistId: string
+  playlistId: string,
+  maxPages = 40,
+  forceRefresh = false
 ): Promise<YouTubeVideoItem[]> {
+  const cacheKey = `pulsebeat.yt.playlist.v1.${playlistId}`;
+  const canUseCache = maxPages > 1;
+  const cached = canUseCache
+    ? await readCachedVideos(cacheKey, YT_PLAYLIST_CACHE_TTL_MS)
+    : { fresh: null, stale: null };
+  if (canUseCache && !forceRefresh && cached.fresh) {
+    return cached.fresh;
+  }
+
   const items: any[] = [];
   let pageToken: string | undefined;
   let pages = 0;
 
-  do {
-    const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
-    const data = await fetchJsonWithAuth(
-      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(playlistId)}${pageParam}`,
-      accessToken
-    );
-    if (Array.isArray(data.items)) {
-      items.push(...data.items);
-    }
-    pageToken = typeof data.nextPageToken === 'string' && data.nextPageToken ? data.nextPageToken : undefined;
-    pages += 1;
-  } while (pageToken && pages < 40);
+  try {
+    do {
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const data = await fetchJsonWithAuth(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(playlistId)}${pageParam}`,
+        accessToken
+      );
+      if (Array.isArray(data.items)) {
+        items.push(...data.items);
+      }
+      pageToken = typeof data.nextPageToken === 'string' && data.nextPageToken ? data.nextPageToken : undefined;
+      pages += 1;
+    } while (pageToken && pages < maxPages);
 
-  const candidates = items
-    .map((item): YouTubeVideoItem | null => {
-      const videoId = item.snippet?.resourceId?.videoId;
-      if (!videoId) return null;
-      const urls = buildVideoUrls(videoId, playlistId);
-      return {
-        id: videoId,
-        title: item.snippet?.title || 'Video',
-        isShort: isShortFormat(item.snippet?.title || '', item.snippet?.description || '', item.snippet?.thumbnails),
-        channelTitle:
-          item.snippet?.videoOwnerChannelTitle ||
-          item.snippet?.channelTitle ||
-          'YouTube',
-        channelId: item.snippet?.videoOwnerChannelId || item.snippet?.channelId,
-        isMusic: true,
-        thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
-        ...urls,
-      };
-    })
-    .filter((x): x is YouTubeVideoItem => Boolean(x));
-  return filterShortYouTubeVideos(accessToken, candidates);
+    const candidates = items
+      .map((item): YouTubeVideoItem | null => {
+        const videoId = item.snippet?.resourceId?.videoId;
+        if (!videoId) return null;
+        const urls = buildVideoUrls(videoId, playlistId);
+        return {
+          id: videoId,
+          title: item.snippet?.title || 'Video',
+          isShort: isShortFormat(item.snippet?.title || '', item.snippet?.description || '', item.snippet?.thumbnails),
+          channelTitle:
+            item.snippet?.videoOwnerChannelTitle ||
+            item.snippet?.channelTitle ||
+            'YouTube',
+          channelId: item.snippet?.videoOwnerChannelId || item.snippet?.channelId,
+          isMusic: true,
+          thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
+          ...urls,
+        };
+      })
+      .filter((x): x is YouTubeVideoItem => Boolean(x));
+    const filtered = await filterShortYouTubeVideos(accessToken, candidates);
+    if (canUseCache && filtered.length > 0) {
+      void writeCachedVideos(cacheKey, filtered);
+    }
+    return filtered;
+  } catch (error) {
+    if (canUseCache && cached.stale) {
+      return cached.stale;
+    }
+    throw error;
+  }
 }
 
 export async function fetchYouTubeArtistMusicPage(
@@ -495,7 +562,7 @@ export async function fetchYouTubeArtistMusicPage(
       };
     })
     .filter((video: YouTubeVideoItem | null): video is YouTubeVideoItem => Boolean(video));
-  const videos = await filterYouTubeMusicSongs(accessToken, candidates, null);
+  const videos = await filterYouTubeArtistSongs(accessToken, candidates);
   return {
     videos,
     nextPageToken: data.nextPageToken || null,
@@ -611,30 +678,48 @@ export async function searchYouTubeMusic(
   maxResults = 20,
   order: 'relevance' | 'date' | 'viewCount' | 'rating' = 'relevance'
 ): Promise<YouTubeVideoItem[]> {
+  const normalizedQuery = query.trim().toLowerCase();
+  const cacheKey = `pulsebeat.yt.search.v1.${order}.${maxResults}.${normalizedQuery}`;
+  const cached = await readCachedVideos(cacheKey, YT_SEARCH_CACHE_TTL_MS);
+  if (cached.fresh) {
+    return cached.fresh;
+  }
+
   const orderParam = order !== 'relevance' ? `&order=${order}` : '';
-  const data = await fetchJsonWithAuth(
-    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=${maxResults}${orderParam}&q=${encodeURIComponent(query)}`,
-    accessToken
-  );
-  const items: any[] = data.items || [];
-  const candidates = items
-    .map((item): YouTubeVideoItem | null => {
-      const videoId = item.id?.videoId;
-      if (!videoId) return null;
-      const urls = buildVideoUrls(videoId);
-      return {
-        id: videoId,
-        title: item.snippet?.title || 'Pista',
-        isShort: isShortFormat(item.snippet?.title || '', item.snippet?.description || '', item.snippet?.thumbnails),
-        channelTitle: item.snippet?.channelTitle || 'YouTube Music',
-        channelId: item.snippet?.channelId,
-        isMusic: true,
-        thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
-        ...urls,
-      };
-    })
-    .filter((x): x is YouTubeVideoItem => Boolean(x));
-  return filterShortYouTubeVideos(accessToken, candidates);
+  try {
+    const data = await fetchJsonWithAuth(
+      `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=${maxResults}${orderParam}&q=${encodeURIComponent(query)}`,
+      accessToken
+    );
+    const items: any[] = data.items || [];
+    const candidates = items
+      .map((item): YouTubeVideoItem | null => {
+        const videoId = item.id?.videoId;
+        if (!videoId) return null;
+        const urls = buildVideoUrls(videoId);
+        return {
+          id: videoId,
+          title: item.snippet?.title || 'Pista',
+          isShort: isShortFormat(item.snippet?.title || '', item.snippet?.description || '', item.snippet?.thumbnails),
+          channelTitle: item.snippet?.channelTitle || 'YouTube Music',
+          channelId: item.snippet?.channelId,
+          isMusic: true,
+          thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
+          ...urls,
+        };
+      })
+      .filter((x): x is YouTubeVideoItem => Boolean(x));
+    const filtered = await filterShortYouTubeVideos(accessToken, candidates);
+    if (filtered.length > 0) {
+      void writeCachedVideos(cacheKey, filtered);
+    }
+    return filtered;
+  } catch (error) {
+    if (cached.stale) {
+      return cached.stale;
+    }
+    throw error;
+  }
 }
 
 /** Finds a channel avatar only when YouTube's channel title closely matches the artist. */
@@ -851,6 +936,25 @@ export async function filterYouTubeMusicSongs(
 }
 
 /**
+ * Artist uploads are already scoped to that artist's channel. YouTube often
+ * assigns music videos to Film/Entertainment or leaves the category unset, so
+ * requiring category 10 (or capping tracks at nine minutes) incorrectly hides
+ * valid songs. Keep the Shorts and obvious non-song checks for this source.
+ */
+export async function filterYouTubeArtistSongs(
+  accessToken: string,
+  candidates: YouTubeVideoItem[]
+): Promise<YouTubeVideoItem[]> {
+  if (candidates.length === 0) return [];
+  const checked = await filterShortYouTubeVideos(accessToken, candidates);
+  return checked.filter((video) =>
+    !NON_SONG_TITLE_RE.test(video.title) &&
+    !SPAM_COVER_CHANNEL_RE.test(video.channelTitle) &&
+    (!video.durationSeconds || video.durationSeconds >= 45)
+  );
+}
+
+/**
  * Builds a 100-song mix using followed channels, playlists and liked tracks,
  * supplemented by music-chart discoveries from channels the user may not follow.
  */
@@ -875,7 +979,7 @@ export async function fetchPersonalizedYouTubeMix(
     'nuevos lanzamientos musica',
     'exitos reggaeton pop',
     'musica nueva trending',
-  ]).slice(0, 2);
+  ]).slice(0, 1);
 
   // 1. Gather a varied sample (both recent & older) from followed music artist channels (15% pool)
   const musicSubs = subscriptions.filter(
@@ -886,7 +990,7 @@ export async function fetchPersonalizedYouTubeMix(
   const artistBucketsPromise = Promise.all(
     selectedMusicSubs.map((sub) =>
       sub.uploadsPlaylistId
-        ? fetchYouTubePlaylistVideos(accessToken, sub.uploadsPlaylistId)
+        ? fetchYouTubePlaylistVideos(accessToken, sub.uploadsPlaylistId, 1)
             .then((list) => shuffleArray(list).slice(0, 10))
             .catch(() => [] as YouTubeVideoItem[])
         : Promise.resolve([] as YouTubeVideoItem[])
@@ -899,7 +1003,7 @@ export async function fetchPersonalizedYouTubeMix(
   ).slice(0, 4);
   const playlistBucketsPromise = Promise.all(
     candidatePlaylists.map((pl) =>
-      fetchYouTubePlaylistVideos(accessToken, pl.id)
+      fetchYouTubePlaylistVideos(accessToken, pl.id, 1)
         .then((list) => shuffleArray(list).slice(0, 15))
         .catch(() => [] as YouTubeVideoItem[])
     )
@@ -915,7 +1019,7 @@ export async function fetchPersonalizedYouTubeMix(
         .map((v) => cleanSeedName(v.channelTitle))
         .filter((s) => s.length > 1),
     ])
-  ).slice(0, 7);
+  ).slice(0, 1);
 
   const shuffledModifiers = shuffleArray(queryModifiers);
   const shuffledOrders = shuffleArray(searchOrders);

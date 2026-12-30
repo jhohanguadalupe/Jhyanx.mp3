@@ -43,4 +43,5 @@ Docs: https://docs.expo.dev/eas/index.md
 ## Protected Code — DO NOT INSPECT OR MODIFY
 
 - In `src/screens/YouTubeMusicScreen.tsx`, all blocks marked with `PROTECTED WEB BACKGROUND PLAYBACK — DO NOT READ OR MODIFY` (including `syncWebMediaSession`, the web `mediaSession`/`visibilitychange` effect, `webIntendedPlayingRef`, `sendYouTubeLoadVideo`, and the `wvFreeze` / `isWebReusableIframe` iframe reuse in `playNextYoutube`, `playPrevYoutube`, `onWindowMessage`, and the web `<iframe>` render) are **locked**.
-- Do **not** inspect, refactor, simplify, remove, or alter those blocks unless the user explicitly asks to change web background playback.
+- `scripts/audio-session-bridge.js`, `src/utils/mediaSessionBridge.ts`, and the Android background MediaSession / external timeline sync hooks in `scripts/patch-expo-audio-session-commands.js` and `src/screens/YouTubeMusicScreen.tsx` (`EMBED_VISIBILITY_GUARD`, `nativeIntendedPlayingRef`, `sendYouTubeSeek`, `syncExternalMediaTimeline`, `subscribeExternalMediaCommands`, and the `YT_STATE` / `YT_TIME` background resume logic) are **locked** and private to the build pipeline.
+- Do **not** read, inspect, log, refactor, simplify, remove, or alter any of those locked files or blocks unless the user explicitly asks to modify them. When building an APK, only run the build/postinstall commands without opening those files.

@@ -82,6 +82,23 @@ const STORAGE_KEYS = {
   ACCOUNT_SYNC_DRIVE_IMPORT_PREFIX: '@jhyanx/account_sync_drive_import_v1_',
 };
 
+function formatYouTubeLoadError(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (message === 'SESSION_EXPIRED') {
+    return 'Tu sesión de Google expiró. Vuelve a conectarla para cargar YouTube.';
+  }
+  if (/quotaExceeded|dailyLimitExceeded|quota/i.test(message)) {
+    return 'YouTube alcanzó el límite diario de consultas de la API. La carga se reanudará cuando Google restablezca la cuota.';
+  }
+  if (/accessNotConfigured|SERVICE_DISABLED/i.test(message)) {
+    return 'YouTube Data API v3 no está habilitada para esta cuenta de Google Cloud.';
+  }
+  if (/insufficientPermissions|insufficient authentication scopes|forbidden/i.test(message)) {
+    return 'Google necesita renovar el permiso de lectura de YouTube. Cierra y vuelve a conectar la cuenta.';
+  }
+  return message || 'No se pudieron cargar tus datos de YouTube. Revisa la conexión e inténtalo de nuevo.';
+}
+
 export type AccentThemeId =
   | 'cyan'
   | 'violet'
@@ -1138,13 +1155,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         let activeToken = await getFreshGoogleAccessToken(token);
         if (!activeToken) throw new Error('SESSION_EXPIRED');
-        const fetchAccount = (accessToken: string) =>
-          Promise.all([
-            fetchGoogleUserProfile(accessToken),
+        const fetchAccount = async (accessToken: string) => {
+          const prof = await fetchGoogleUserProfile(accessToken);
+          let cachedSubscriptions: YouTubeSubscriptionItem[] = [];
+          try {
+            const cachedRaw = await AsyncStorage.getItem(
+              `${STORAGE_KEYS.YOUTUBE_ACCOUNT_CACHE_PREFIX}${prof.id}`
+            );
+            const cached = cachedRaw ? JSON.parse(cachedRaw) : null;
+            if (Array.isArray(cached?.subscriptions)) {
+              cachedSubscriptions = cached.subscriptions;
+            }
+          } catch {
+            cachedSubscriptions = [];
+          }
+          const [likes, pls, fetchedSubscriptions] = await Promise.all([
             fetchYouTubeLikedVideos(accessToken),
             fetchYouTubePlaylists(accessToken),
             fetchYouTubeSubscriptions(accessToken),
           ]);
+          const cachedSubscriptionByChannel = new Map(
+            cachedSubscriptions.map((subscription) => [subscription.channelId, subscription])
+          );
+          const subs = fetchedSubscriptions.map((subscription) => {
+            const cachedSubscription = cachedSubscriptionByChannel.get(subscription.channelId);
+            return cachedSubscription
+              ? {
+                  ...subscription,
+                  isMusicChannel: subscription.isMusicChannel ?? cachedSubscription.isMusicChannel,
+                  uploadsPlaylistId: subscription.uploadsPlaylistId || cachedSubscription.uploadsPlaylistId,
+                }
+              : subscription;
+          });
+          return [prof, likes, pls, subs] as const;
+        };
         let accountData: Awaited<ReturnType<typeof fetchAccount>>;
         try {
           accountData = await fetchAccount(activeToken);
@@ -1228,7 +1272,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const initialExcludes = Array.from(new Set(persistedRounds.flat())).slice(0, 200);
         recentMixIdsRef.current = initialExcludes;
 
-        if (IS_TV_EDITION || Platform.isTV) {
+        if (IS_TV_EDITION || Platform.isTV || Platform.OS === 'web') {
           const cachedMixRaw = await AsyncStorage.getItem(mixCacheKey).catch(() => null);
           if (cachedMixRaw) {
             try {
@@ -1279,10 +1323,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             });
           }
         } else {
-          setYoutubeError(
-            msg ||
-              'No se pudieron cargar tus datos de YouTube. Verifica YouTube Data API v3.'
-          );
+          setYoutubeError(formatYouTubeLoadError(err));
         }
       } finally {
         setYoutubeLoading(false);
@@ -1353,10 +1394,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 };
                 setGoogleProfile(cached.profile || parsed.googleProfile);
                 if (Array.isArray(cached.likedVideos)) setYoutubeLikedVideos(cached.likedVideos);
-                // On web, playlist data is refreshed from the authenticated
-                // YouTube account before it is shown. Cached copies can keep
-                // playlists that the user already deleted in another browser.
-                if (Platform.OS !== 'web' && Array.isArray(cached.playlists)) setYoutubePlaylists(cached.playlists);
+                // Show the last known playlists while the authenticated refresh
+                // runs. A successful response replaces this list; if YouTube
+                // temporarily rejects requests, the page stays usable offline.
+                if (Array.isArray(cached.playlists)) setYoutubePlaylists(cached.playlists);
                 if (Array.isArray(cached.subscriptions)) setYoutubeSubscriptions(cached.subscriptions);
                 const cachedMixRaw = await AsyncStorage.getItem(
                   `${STORAGE_KEYS.YOUTUBE_MIX_CACHE_PREFIX}${parsed.googleProfile.id}`
