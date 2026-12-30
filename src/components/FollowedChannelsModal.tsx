@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
-import type { YouTubeSubscriptionItem } from '../services/youtubeApi';
+import type { YouTubePlaylistItem, YouTubeSubscriptionItem } from '../services/youtubeApi';
 import { COLORS } from '../theme/colors';
 
 interface ManagedChannel extends YouTubeSubscriptionItem {
@@ -24,19 +24,34 @@ interface ChannelSection {
   data: ManagedChannel[];
 }
 
+interface ManagedPlaylist extends YouTubePlaylistItem {
+  hidden: boolean;
+}
+
+interface PlaylistSection {
+  title: string;
+  data: ManagedPlaylist[];
+}
+
 export function FollowedChannelsModal() {
   const {
     accentColor,
     googleAccessToken,
     youtubeLoading,
+    youtubePlaylists,
     youtubeSubscriptions,
     hiddenYouTubeChannelIds,
     hiddenYouTubeChannelsLoaded,
+    hiddenYouTubePlaylistIds,
+    hiddenYouTubePlaylistsLoaded,
     youtubeChannelOrderIds,
     youtubeChannelOrderLoaded,
     setYouTubeChannelHidden,
+    setYouTubePlaylistHidden,
     setYouTubeChannelOrder,
     isFollowedChannelsOpen,
+    followedChannelsSection,
+    openFollowedChannels,
     closeFollowedChannels,
     closeAccountModal,
   } = useAuth();
@@ -68,6 +83,20 @@ export function FollowedChannelsModal() {
       { title: 'Canales ocultos', data: hidden },
     ];
   }, [hiddenYouTubeChannelIds, youtubeChannelOrderIds, youtubeChannelOrderLoaded, youtubeSubscriptions]);
+
+  const playlistSections = useMemo<PlaylistSection[]>(() => {
+    const hiddenIds = new Set(hiddenYouTubePlaylistIds);
+    const visible: ManagedPlaylist[] = [];
+    const hidden: ManagedPlaylist[] = [];
+    for (const playlist of youtubePlaylists) {
+      const isHidden = hiddenIds.has(playlist.id);
+      (isHidden ? hidden : visible).push({ ...playlist, hidden: isHidden });
+    }
+    return [
+      { title: 'Playlists visibles', data: visible },
+      { title: 'Playlists ocultas', data: hidden },
+    ];
+  }, [hiddenYouTubePlaylistIds, youtubePlaylists]);
 
   const moveVisibleChannel = (index: number, direction: -1 | 1) => {
     const visibleIds = sections[0].data.map((channel) => channel.id);
@@ -143,6 +172,44 @@ export function FollowedChannelsModal() {
     </View>
   );
 
+  const renderPlaylistItem = ({ item }: { item: ManagedPlaylist }) => (
+    <View style={styles.row}>
+      {item.thumbnailUrl ? (
+        <Image source={{ uri: item.thumbnailUrl }} style={styles.playlistThumbnail} />
+      ) : (
+        <View style={[styles.playlistThumbnail, styles.avatarFallback]}>
+          <Ionicons name="musical-notes" size={20} color={COLORS.textMuted} />
+        </View>
+      )}
+      <View style={styles.channelCopy}>
+        <Text style={styles.channelName} numberOfLines={1}>{item.title}</Text>
+        <Text style={styles.channelSubtitle} numberOfLines={1}>
+          {item.hidden ? 'Oculta de la lista de playlists' : `${item.itemCount} canciones`}
+        </Text>
+      </View>
+      <TouchableOpacity
+        style={[
+          styles.visibilityButton,
+          item.hidden ? styles.restoreButton : styles.hideButton,
+          { borderColor: `${accentColor}55` },
+        ]}
+        onPress={() => setYouTubePlaylistHidden(item.id, !item.hidden)}
+        accessibilityRole="button"
+        accessibilityLabel={item.hidden ? `Volver a mostrar playlist ${item.title}` : `Ocultar playlist ${item.title}`}
+        hasTVPreferredFocus={false}
+      >
+        <Ionicons
+          name={item.hidden ? 'eye-outline' : 'eye-off-outline'}
+          size={17}
+          color={item.hidden ? accentColor : COLORS.red}
+        />
+        <Text style={[styles.visibilityText, { color: item.hidden ? accentColor : COLORS.textSecondary }]}>
+          {item.hidden ? 'Mostrar' : 'Ocultar'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+
   return (
     <Modal
       visible={isFollowedChannelsOpen}
@@ -155,8 +222,8 @@ export function FollowedChannelsModal() {
         <View style={styles.panel}>
           <View style={[styles.header, { borderBottomColor: `${accentColor}35` }]}>
             <View style={styles.headerTitleLine}>
-              <Ionicons name="people" size={21} color={accentColor} />
-              <Text style={styles.title}>Canales y artistas</Text>
+              <Ionicons name={followedChannelsSection === 'playlists' ? 'musical-notes' : 'people'} size={21} color={accentColor} />
+              <Text style={styles.title}>{followedChannelsSection === 'playlists' ? 'Playlists de YouTube' : 'Canales y artistas'}</Text>
             </View>
             <Text style={styles.subtitle}>
               Administra lo que aparece en la pantalla principal.
@@ -173,29 +240,61 @@ export function FollowedChannelsModal() {
             </TouchableOpacity>
           </View>
 
-          {youtubeLoading && youtubeSubscriptions.length === 0 ? (
+          <View style={styles.managerTabs}>
+            <TouchableOpacity
+              style={[styles.managerTab, followedChannelsSection === 'channels' && { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}18` }]}
+              onPress={() => openFollowedChannels('channels')}
+              accessibilityRole="button"
+              accessibilityState={{ selected: followedChannelsSection === 'channels' }}
+            >
+              <Ionicons name="people-outline" size={15} color={followedChannelsSection === 'channels' ? accentColor : COLORS.textMuted} />
+              <Text style={[styles.managerTabText, followedChannelsSection === 'channels' && { color: accentColor }]}>Canales y artistas</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.managerTab, followedChannelsSection === 'playlists' && { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}18` }]}
+              onPress={() => openFollowedChannels('playlists')}
+              accessibilityRole="button"
+              accessibilityState={{ selected: followedChannelsSection === 'playlists' }}
+            >
+              <Ionicons name="musical-notes-outline" size={15} color={followedChannelsSection === 'playlists' ? accentColor : COLORS.textMuted} />
+              <Text style={[styles.managerTabText, followedChannelsSection === 'playlists' && { color: accentColor }]}>Playlists</Text>
+            </TouchableOpacity>
+          </View>
+
+          {youtubeLoading && (followedChannelsSection === 'channels' ? youtubeSubscriptions.length : youtubePlaylists.length) === 0 ? (
             <View style={styles.loadingState}>
               <ActivityIndicator color={accentColor} />
-              <Text style={styles.emptyText}>Cargando todos los canales que sigues…</Text>
+              <Text style={styles.emptyText}>{followedChannelsSection === 'playlists' ? 'Cargando tus playlists…' : 'Cargando todos los canales que sigues…'}</Text>
             </View>
           ) : !googleAccessToken ? (
             <View style={styles.emptyState}>
               <Ionicons name="logo-youtube" size={28} color={COLORS.textMuted} />
               <Text style={styles.emptyTitle}>Conecta tu cuenta de Google</Text>
-              <Text style={styles.emptyText}>Inicia sesión para administrar todos tus artistas y canales de YouTube.</Text>
+              <Text style={styles.emptyText}>Inicia sesión para administrar tus canales, artistas y playlists de YouTube.</Text>
             </View>
-          ) : !hiddenYouTubeChannelsLoaded || !youtubeChannelOrderLoaded ? (
+          ) : followedChannelsSection === 'playlists' && !hiddenYouTubePlaylistsLoaded ? (
             <View style={styles.loadingState}>
               <ActivityIndicator color={accentColor} />
               <Text style={styles.emptyText}>Cargando tus preferencias…</Text>
             </View>
-          ) : youtubeSubscriptions.length === 0 ? (
+          ) : followedChannelsSection === 'channels' && (!hiddenYouTubeChannelsLoaded || !youtubeChannelOrderLoaded) ? (
+            <View style={styles.loadingState}>
+              <ActivityIndicator color={accentColor} />
+              <Text style={styles.emptyText}>Cargando tus preferencias…</Text>
+            </View>
+          ) : followedChannelsSection === 'channels' && youtubeSubscriptions.length === 0 ? (
             <View style={styles.emptyState}>
               <Ionicons name="people-outline" size={28} color={COLORS.textMuted} />
               <Text style={styles.emptyTitle}>No sigues canales todavía</Text>
               <Text style={styles.emptyText}>Al seguir canales en YouTube aparecerán aquí para que puedas organizarlos.</Text>
             </View>
-          ) : (
+          ) : followedChannelsSection === 'playlists' && youtubePlaylists.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Ionicons name="musical-notes-outline" size={28} color={COLORS.textMuted} />
+              <Text style={styles.emptyTitle}>No hay playlists para administrar</Text>
+              <Text style={styles.emptyText}>Las playlists disponibles en tu cuenta de YouTube aparecerán aquí.</Text>
+            </View>
+          ) : followedChannelsSection === 'channels' ? (
             <SectionList
               sections={sections}
               keyExtractor={(item) => item.id}
@@ -212,6 +311,30 @@ export function FollowedChannelsModal() {
               renderSectionFooter={({ section }) => section.data.length === 0 ? (
                 <Text style={styles.sectionEmpty}>
                   {section.title === 'Artistas' ? 'No hay canales visibles.' : 'No hay canales ocultos.'}
+                </Text>
+              ) : <View style={styles.sectionSpacer} />}
+              initialNumToRender={12}
+              maxToRenderPerBatch={10}
+              windowSize={7}
+              removeClippedSubviews={Platform.OS !== 'web'}
+            />
+          ) : (
+            <SectionList
+              sections={playlistSections}
+              keyExtractor={(item) => item.id}
+              renderItem={renderPlaylistItem}
+              stickySectionHeadersEnabled={false}
+              showsVerticalScrollIndicator
+              contentContainerStyle={styles.listContent}
+              renderSectionHeader={({ section }) => (
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionTitle, { color: accentColor }]}>{section.title}</Text>
+                  <Text style={styles.sectionCount}>{section.data.length}</Text>
+                </View>
+              )}
+              renderSectionFooter={({ section }) => section.data.length === 0 ? (
+                <Text style={styles.sectionEmpty}>
+                  {section.title === 'Playlists visibles' ? 'No hay playlists visibles.' : 'No hay playlists ocultas.'}
                 </Text>
               ) : <View style={styles.sectionSpacer} />}
               initialNumToRender={12}
@@ -269,6 +392,20 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.035)',
   },
   backButtonText: { fontSize: 12, fontWeight: '800' },
+  managerTabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 10 },
+  managerTab: {
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    flex: 1,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.025)',
+  },
+  managerTabText: { color: COLORS.textMuted, fontSize: 11, fontWeight: '800' },
   listContent: { paddingHorizontal: 14, paddingBottom: 20 },
   sectionHeader: {
     flexDirection: 'row',
@@ -306,6 +443,7 @@ const styles = StyleSheet.create({
   },
   avatar: { width: 46, height: 46, borderRadius: 23, backgroundColor: COLORS.surface },
   avatarFallback: { alignItems: 'center', justifyContent: 'center' },
+  playlistThumbnail: { width: 46, height: 46, borderRadius: 10, backgroundColor: COLORS.surface },
   channelCopy: { flex: 1, minWidth: 0 },
   channelName: { color: COLORS.text, fontSize: 13, fontWeight: '800' },
   channelSubtitle: { color: COLORS.textMuted, fontSize: 10.5, marginTop: 3 },

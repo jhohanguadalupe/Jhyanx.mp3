@@ -468,11 +468,14 @@ export function YouTubeMusicScreen({
     youtubeSubscriptions,
     hiddenYouTubeChannelIds,
     hiddenYouTubeChannelsLoaded,
+    hiddenYouTubePlaylistIds,
+    hiddenYouTubePlaylistsLoaded,
     youtubeChannelOrderIds,
     youtubeChannelOrderLoaded,
     youtubePlaylistSortMode,
     setYouTubePlaylistSortMode,
     setYouTubeChannelHidden,
+    setYouTubePlaylistHidden,
     youtubeLoading,
     youtubeMixLoading,
     youtubeError,
@@ -601,6 +604,7 @@ export function YouTubeMusicScreen({
 
   const [activeFilter, setActiveFilter] = useState<YtMoodFilter>(initialWebViewState.filter);
   const [channelContextMenu, setChannelContextMenu] = useState<YouTubeSubscriptionItem | null>(null);
+  const [playlistContextMenu, setPlaylistContextMenu] = useState<YouTubePlaylistItem | null>(null);
   const hiddenChannelIds = hiddenYouTubeChannelIds;
   const subscribedChannels = useMemo(() => {
     const hidden = new Set(hiddenChannelIds);
@@ -634,6 +638,17 @@ export function YouTubeMusicScreen({
     if (!channelContextMenu) return;
     setYouTubeChannelHidden(channelContextMenu.id, true);
     setChannelContextMenu(null);
+  };
+  const handlePlaylistContextMenu = (event: any, playlist: YouTubePlaylistItem) => {
+    if (Platform.OS !== 'web') return;
+    event?.preventDefault?.();
+    setPlaylistContextMenu(playlist);
+  };
+  const hidePlaylist = () => {
+    if (!playlistContextMenu) return;
+    setYouTubePlaylistHidden(playlistContextMenu.id, true);
+    if (selectedPlaylist?.id === playlistContextMenu.id) setSelectedPlaylist(null);
+    setPlaylistContextMenu(null);
   };
   const visibleChannelSubscriptions = subscribedChannels;
   // The mix picker lists every followed channel that is not hidden. Wait for
@@ -1802,7 +1817,10 @@ export function YouTubeMusicScreen({
     ? visibleYoutubeItems('search', orderedSearchResults)
     : null;
   const visiblePlaylistVideos = visibleYoutubeItems('playlist', orderedPlaylistVideos);
-  const visibleYoutubePlaylists = visibleYoutubeItems('playlists', youtubePlaylists);
+  const availableYoutubePlaylists = hiddenYouTubePlaylistsLoaded
+    ? youtubePlaylists.filter((playlist) => !hiddenYouTubePlaylistIds.includes(playlist.id))
+    : [];
+  const visibleYoutubePlaylists = visibleYoutubeItems('playlists', availableYoutubePlaylists);
   const visibleSubscriptions = visibleYoutubeItems('channels', visibleChannelSubscriptions);
   const visibleRecommended = visibleYoutubeItems('mix', effectiveYoutubeRecommended);
   const visibleLikes = visibleYoutubeItems('likes', displayedLikes);
@@ -1872,6 +1890,8 @@ export function YouTubeMusicScreen({
         },
       ]}
       onPress={() => handleOpenPlaylist(playlist)}
+      onLongPress={() => setPlaylistContextMenu(playlist)}
+      {...({ onContextMenu: (event: any) => handlePlaylistContextMenu(event, playlist) } as any)}
       accessibilityRole="button"
       accessibilityLabel={`Abrir playlist ${playlist.title}`}
     >
@@ -1911,6 +1931,8 @@ export function YouTubeMusicScreen({
                 key={pl.id}
                 style={[styles.playlistCard, { width: 142 * interfaceSizeScale }]}
                 onPress={() => handleOpenPlaylist(pl)}
+                onLongPress={() => setPlaylistContextMenu(pl)}
+                {...({ onContextMenu: (event: any) => handlePlaylistContextMenu(event, pl) } as any)}
                 accessibilityRole="button"
                 accessibilityLabel={`Abrir playlist ${pl.title}`}
               >
@@ -1920,7 +1942,7 @@ export function YouTubeMusicScreen({
               </TouchableOpacity>
             ))}
           </ScrollView>
-          {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
+          {renderMoreYoutubeItems('playlists', availableYoutubePlaylists.length, visibleYoutubePlaylists.length)}
         </>
       ) : null}
       {isPlaylistSectionExpanded && activeFilter === 'playlists' ? (
@@ -1928,7 +1950,7 @@ export function YouTubeMusicScreen({
           <View style={[styles.playlistGrid, { gap: 10 * interfaceSizeScale }]}>
             {visibleYoutubePlaylists.map(renderPlaylistGridCard)}
           </View>
-          {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
+          {renderMoreYoutubeItems('playlists', availableYoutubePlaylists.length, visibleYoutubePlaylists.length)}
         </>
       ) : null}
       {isPlaylistSectionExpanded && (activeFilter as string) === 'home' && artistMixSubscriptions.length > 0 && !isDesktopWeb ? (
@@ -2067,7 +2089,7 @@ export function YouTubeMusicScreen({
           {youtubeLoading ? 'Cargando tus playlists…' : 'No hay playlists disponibles en esta cuenta.'}
         </Text>
       ) : null}
-      {renderMoreYoutubeItems('playlists', youtubePlaylists.length, visibleYoutubePlaylists.length)}
+      {renderMoreYoutubeItems('playlists', availableYoutubePlaylists.length, visibleYoutubePlaylists.length)}
     </View>
   ) : null;
 
@@ -3847,7 +3869,7 @@ export function YouTubeMusicScreen({
             ? youtubeMusicLikes.length
             : youtubeLikedVideos.length})`,
         },
-        { id: 'playlists', label: `Playlists (${youtubePlaylists.length})` },
+        { id: 'playlists', label: `Playlists (${availableYoutubePlaylists.length})` },
         { id: 'channels', label: `Canales (${visibleChannelSubscriptions.length})` },
         { id: 'saved', label: `Guardados (${youtubeBookmarks.length})` },
       ] as const).map((chip) => {
@@ -4789,7 +4811,7 @@ export function YouTubeMusicScreen({
             ) : null}
           </View>
           </View>
-          {isDesktopWeb && !compact && (!isTvFullscreen || !isTvEdition) && (
+          {isDesktopWeb && !compact && !isMobileWebFullscreen && (!isTvFullscreen || !isTvEdition) && (
             selectedPlaylist !== null ||
             (!isArtistResultView && searchResults !== null) ||
             mobileWebMusicMode === 'artistMix' ||
@@ -6014,7 +6036,7 @@ export function YouTubeMusicScreen({
                   </ScrollView>
                   {renderMoreYoutubeItems(
                     'playlists',
-                    youtubePlaylists.length,
+                    availableYoutubePlaylists.length,
                     visibleYoutubePlaylists.length
                   )}
                   </>
@@ -6050,7 +6072,7 @@ export function YouTubeMusicScreen({
                 {isPlaylistSectionExpanded && activeFilter === 'playlists'
                   ? renderMoreYoutubeItems(
                       'playlists',
-                      youtubePlaylists.length,
+                      availableYoutubePlaylists.length,
                       visibleYoutubePlaylists.length
                     )
                   : null}
@@ -6403,16 +6425,16 @@ export function YouTubeMusicScreen({
                 {activeMedia.subtitle}
               </Text>
               <Text style={{ color: COLORS.textMuted, fontSize: 13 * interfaceSizeScale, lineHeight: 20 * interfaceSizeScale, marginTop: 24, maxWidth: 520 }}>
-                La letra disponible se consulta directamente en YouTube Music.
+                El reproductor integrado no entrega la letra de la canción. Puedes abrir la vista oficial de letras en YouTube Music.
               </Text>
               <TouchableOpacity
                 onPress={() => void Linking.openURL(`https://music.youtube.com/watch?v=${encodeURIComponent(activeMedia.id)}`)}
                 accessibilityRole="button"
-                accessibilityLabel="Abrir la canción en YouTube Music"
+                accessibilityLabel="Abrir la letra oficial en YouTube Music"
                 style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 18, paddingHorizontal: 16, paddingVertical: 11, borderRadius: 12, borderWidth: 1, borderColor: `${accentColor}88`, backgroundColor: `${accentColor}20` }}
               >
                 <Ionicons name="open-outline" size={17} color={accentColor} />
-                <Text style={{ color: accentColor, fontSize: 13 * interfaceSizeScale, fontWeight: '800' }}>Ver letra en YouTube Music</Text>
+                <Text style={{ color: accentColor, fontSize: 13 * interfaceSizeScale, fontWeight: '800' }}>Abrir letra en YouTube Music</Text>
               </TouchableOpacity>
             </View>
           ) : null}
@@ -6526,25 +6548,28 @@ export function YouTubeMusicScreen({
       ) : null}
       <Modal
         transparent
-        visible={Platform.OS === 'web' && channelContextMenu !== null}
+        visible={Platform.OS === 'web' && (channelContextMenu !== null || playlistContextMenu !== null)}
         animationType="fade"
-        onRequestClose={() => setChannelContextMenu(null)}
+        onRequestClose={() => { setChannelContextMenu(null); setPlaylistContextMenu(null); }}
       >
         <View style={styles.channelMenuOverlay}>
           <TouchableOpacity
             style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
-            onPress={() => setChannelContextMenu(null)}
+            onPress={() => { setChannelContextMenu(null); setPlaylistContextMenu(null); }}
             accessibilityRole="button"
             accessibilityLabel="Cerrar menú de canal"
           />
           <View style={styles.channelMenuCard}>
-            <Text style={styles.channelMenuEyebrow}>OPCIONES DEL CANAL</Text>
-            <Text style={styles.channelMenuTitle} numberOfLines={2}>{channelContextMenu?.title}</Text>
-            <TouchableOpacity style={styles.channelMenuHideButton} onPress={hideChannelFromWeb}>
+            <Text style={styles.channelMenuEyebrow}>{playlistContextMenu ? 'OPCIONES DE LA PLAYLIST' : 'OPCIONES DEL CANAL'}</Text>
+            <Text style={styles.channelMenuTitle} numberOfLines={2}>{playlistContextMenu?.title || channelContextMenu?.title}</Text>
+            <TouchableOpacity
+              style={styles.channelMenuHideButton}
+              onPress={playlistContextMenu ? hidePlaylist : hideChannelFromWeb}
+            >
               <Ionicons name="eye-off-outline" size={18} color="#FFFFFF" />
-              <Text style={styles.channelMenuHideText}>Ocultar de esta web</Text>
+              <Text style={styles.channelMenuHideText}>{playlistContextMenu ? 'Ocultar playlist' : 'Ocultar de esta web'}</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.channelMenuCancelButton} onPress={() => setChannelContextMenu(null)}>
+            <TouchableOpacity style={styles.channelMenuCancelButton} onPress={() => { setChannelContextMenu(null); setPlaylistContextMenu(null); }}>
               <Text style={styles.channelMenuCancelText}>Cancelar</Text>
             </TouchableOpacity>
           </View>

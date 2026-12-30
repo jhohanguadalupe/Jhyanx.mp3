@@ -166,6 +166,7 @@ export async function onRequestPost({ request, env }) {
     ).bind(account.sub).first();
     response.preferences = parsePreferences(row?.payload) || {
       hiddenChannelIds: [],
+      hiddenPlaylistIds: [],
       channelOrderIds: [],
       playlistSortMode: 'modified',
       updatedAt: 0,
@@ -283,13 +284,15 @@ function isFiniteNonNegative(value) {
 function normalizePreferences(value, fallbackPlaylistSortMode = 'modified') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const hiddenChannelIds = normalizeIds(value.hiddenChannelIds);
+  const hiddenPlaylistIds = value.hiddenPlaylistIds === undefined ? [] : normalizeIds(value.hiddenPlaylistIds);
   const channelOrderIds = normalizeIds(value.channelOrderIds);
-  if (!hiddenChannelIds || !channelOrderIds || !isFiniteNonNegative(value.updatedAt)) return null;
+  if (!hiddenChannelIds || !hiddenPlaylistIds || !channelOrderIds || !isFiniteNonNegative(value.updatedAt)) return null;
   const playlistSortMode = value.playlistSortMode === 'random' || value.playlistSortMode === 'modified'
     ? value.playlistSortMode
     : fallbackPlaylistSortMode === 'random' ? 'random' : 'modified';
   return {
     hiddenChannelIds,
+    hiddenPlaylistIds,
     channelOrderIds,
     playlistSortMode,
     updatedAt: value.updatedAt,

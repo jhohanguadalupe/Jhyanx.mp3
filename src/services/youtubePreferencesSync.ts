@@ -1,5 +1,6 @@
 export interface YouTubePreferencesSnapshot {
   hiddenChannelIds: string[];
+  hiddenPlaylistIds: string[];
   channelOrderIds: string[];
   playlistSortMode: YouTubePlaylistSortMode;
   updatedAt: number;
@@ -61,6 +62,7 @@ export async function syncYouTubePreferences(
 
   const local = normalizeSnapshot(localPreferences) || {
     hiddenChannelIds: [],
+    hiddenPlaylistIds: [],
     channelOrderIds: [],
     playlistSortMode: 'modified' as const,
     updatedAt: 0,
@@ -124,10 +126,14 @@ function normalizeSnapshot(value: unknown): YouTubePreferencesSnapshot | null {
   const candidate = value as Partial<YouTubePreferencesSnapshot>;
   if (!Array.isArray(candidate.hiddenChannelIds) || !Array.isArray(candidate.channelOrderIds)) return null;
   const hiddenChannelIds = [...new Set(candidate.hiddenChannelIds.filter(isChannelId))].slice(0, 5000);
+  const hiddenPlaylistIds = Array.isArray(candidate.hiddenPlaylistIds)
+    ? [...new Set(candidate.hiddenPlaylistIds.filter(isChannelId))].slice(0, 5000)
+    : [];
   const channelOrderIds = [...new Set(candidate.channelOrderIds.filter(isChannelId))].slice(0, 5000);
   const updatedAt = Number(candidate.updatedAt);
   return {
     hiddenChannelIds,
+    hiddenPlaylistIds,
     channelOrderIds,
     playlistSortMode: candidate.playlistSortMode === 'random' ? 'random' : 'modified',
     updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0,

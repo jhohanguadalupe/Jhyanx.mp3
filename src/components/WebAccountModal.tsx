@@ -21,7 +21,9 @@ export function WebAccountModal() {
     googleAccessToken,
     googleProfile,
     youtubeSubscriptions,
+    youtubePlaylists,
     hiddenYouTubeChannelIds,
+    hiddenYouTubePlaylistIds,
     signOutGoogle,
     isAccountModalOpen,
     closeAccountModal,
@@ -107,7 +109,7 @@ export function WebAccountModal() {
 
             <TouchableOpacity
               style={styles.detailsToggle}
-              onPress={openFollowedChannels}
+              onPress={() => openFollowedChannels()}
               accessibilityRole="button"
               accessibilityLabel="Administrar artistas y canales que sigues"
             >
@@ -118,6 +120,24 @@ export function WebAccountModal() {
                 <Text style={styles.detailsTitle}>Canales y artistas</Text>
                 <Text style={styles.detailsSubtitle}>
                   {youtubeSubscriptions.length} seguidos • {hiddenYouTubeChannelIds.length} ocultos
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.detailsToggle}
+              onPress={() => openFollowedChannels('playlists')}
+              accessibilityRole="button"
+              accessibilityLabel="Administrar playlists de YouTube"
+            >
+              <View style={styles.detailsIcon}>
+                <Ionicons name="musical-notes-outline" size={17} color={COLORS.cyan} />
+              </View>
+              <View style={styles.detailsCopy}>
+                <Text style={styles.detailsTitle}>Playlists de YouTube</Text>
+                <Text style={styles.detailsSubtitle}>
+                  {youtubePlaylists.length} playlists • {hiddenYouTubePlaylistIds.length} ocultas
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
