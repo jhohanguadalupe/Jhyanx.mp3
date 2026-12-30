@@ -135,14 +135,43 @@ export async function onRequestPost({ request, env }) {
       'SELECT payload FROM youtube_preferences WHERE google_sub = ?'
     ).bind(account.sub).first();
     const existingPreferences = parsePreferences(existingPreferencesRow?.payload);
-    const preferences = normalizePreferences(input.preferences, existingPreferences?.playlistSortMode);
-    if (!preferences) return jsonResponse({ error: 'Las preferencias de YouTube no son válidas.' }, 400);
+    const incomingPreferences = normalizePreferences(input.preferences, existingPreferences?.playlistSortMode);
+    if (!incomingPreferences) return jsonResponse({ error: 'Las preferencias de YouTube no son válidas.' }, 400);
+    const preferences = existingPreferences?.playlistVisibilityState
+      ? {
+          ...incomingPreferences,
+          hiddenPlaylistIds: existingPreferences.hiddenPlaylistIds,
+          playlistVisibilityState: existingPreferences.playlistVisibilityState,
+        }
+      : incomingPreferences;
     await env.DB.prepare(`
       INSERT INTO youtube_preferences (google_sub, updated_at, payload)
       VALUES (?, ?, ?)
       ON CONFLICT (google_sub) DO UPDATE SET
         updated_at = excluded.updated_at,
-        payload = excluded.payload
+        payload = CASE
+          WHEN json_valid(youtube_preferences.payload) THEN
+            CASE
+              WHEN json_type(youtube_preferences.payload, '$.playlistVisibilityState') = 'object' THEN
+                json_set(
+                  excluded.payload,
+                  '$.hiddenPlaylistIds',
+                  json(COALESCE(json_extract(youtube_preferences.payload, '$.hiddenPlaylistIds'), '[]')),
+                  '$.playlistVisibilityState',
+                  json(json_extract(youtube_preferences.payload, '$.playlistVisibilityState'))
+                )
+              ELSE
+                json_remove(
+                  json_set(
+                    excluded.payload,
+                    '$.hiddenPlaylistIds',
+                    json(COALESCE(json_extract(youtube_preferences.payload, '$.hiddenPlaylistIds'), '[]'))
+                  ),
+                  '$.playlistVisibilityState'
+                )
+            END
+          ELSE excluded.payload
+        END
       WHERE excluded.updated_at >= youtube_preferences.updated_at
     `).bind(account.sub, preferences.updatedAt, JSON.stringify(preferences)).run();
   }
@@ -166,18 +195,23 @@ export async function onRequestPost({ request, env }) {
       updatedAt: 0,
     };
     const playlistId = change.playlistId.trim();
-    const hiddenPlaylistIds = change.hidden
-      ? [...new Set([...existing.hiddenPlaylistIds, playlistId])]
-      : existing.hiddenPlaylistIds.filter((id) => id !== playlistId);
+    const playlistVisibilityState = existing.playlistVisibilityState || Object.fromEntries(
+      existing.hiddenPlaylistIds.map((id) => [id, { hidden: true, updatedAt: existing.updatedAt }])
+    );
     const requestedAt = Number(change.requestedAt);
     const updatedAt = Math.max(
       Date.now(),
       (Number(row?.updated_at) || existing.updatedAt) + 1,
       Number.isFinite(requestedAt) && requestedAt > 0 ? Math.floor(requestedAt) : 0
     );
+    playlistVisibilityState[playlistId] = { hidden: change.hidden, updatedAt };
+    const hiddenPlaylistIds = Object.entries(playlistVisibilityState)
+      .filter(([, state]) => state.hidden)
+      .map(([id]) => id);
     const preferences = {
       ...existing,
       hiddenPlaylistIds,
+      playlistVisibilityState,
       updatedAt,
     };
     await env.DB.prepare(`
@@ -328,7 +362,13 @@ function isFiniteNonNegative(value) {
 function normalizePreferences(value, fallbackPlaylistSortMode = 'modified') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const hiddenChannelIds = normalizeIds(value.hiddenChannelIds);
-  const hiddenPlaylistIds = value.hiddenPlaylistIds === undefined ? [] : normalizeIds(value.hiddenPlaylistIds);
+  const playlistVisibilityState = value.playlistVisibilityState === undefined
+    ? undefined
+    : normalizePlaylistVisibilityState(value.playlistVisibilityState);
+  if (value.playlistVisibilityState !== undefined && !playlistVisibilityState) return null;
+  const hiddenPlaylistIds = playlistVisibilityState
+    ? Object.entries(playlistVisibilityState).filter(([, state]) => state.hidden).map(([id]) => id)
+    : value.hiddenPlaylistIds === undefined ? [] : normalizeIds(value.hiddenPlaylistIds);
   const channelOrderIds = normalizeIds(value.channelOrderIds);
   if (!hiddenChannelIds || !hiddenPlaylistIds || !channelOrderIds || !isFiniteNonNegative(value.updatedAt)) return null;
   const playlistSortMode = value.playlistSortMode === 'random' || value.playlistSortMode === 'modified'
@@ -337,10 +377,27 @@ function normalizePreferences(value, fallbackPlaylistSortMode = 'modified') {
   return {
     hiddenChannelIds,
     hiddenPlaylistIds,
+    playlistVisibilityState,
     channelOrderIds,
     playlistSortMode,
     updatedAt: value.updatedAt,
   };
+}
+
+function normalizePlaylistVisibilityState(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const entries = Object.entries(value);
+  if (entries.length > MAX_CHANNEL_IDS) return null;
+  const normalized = {};
+  for (const [playlistId, state] of entries) {
+    if (
+      !playlistId.trim() || playlistId.length > 180 ||
+      !state || typeof state !== 'object' || Array.isArray(state) ||
+      typeof state.hidden !== 'boolean' || !isFiniteNonNegative(state.updatedAt)
+    ) return null;
+    normalized[playlistId] = { hidden: state.hidden, updatedAt: state.updatedAt };
+  }
+  return normalized;
 }
 
 function normalizeIds(value) {
