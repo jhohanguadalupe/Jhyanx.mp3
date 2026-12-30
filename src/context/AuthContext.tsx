@@ -56,6 +56,7 @@ import {
 import {
   syncAccountListeningSessions,
   syncAccountAppPreferences,
+  syncAccountYouTubePlaylistVisibility,
   syncAccountYouTubePreferences,
 } from '../services/accountSync';
 import { COLORS } from '../theme/colors';
@@ -283,6 +284,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     : null;
   const youtubePreferenceRevisionRef = useRef<{ storageKey: string; updatedAt: number } | null>(null);
   const youtubePreferencesSyncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const playlistVisibilitySyncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [youtubeLoading, setYoutubeLoading] = useState(false);
   const [youtubeMixLoading, setYoutubeMixLoading] = useState(false);
   const [youtubeError, setYoutubeError] = useState<string | null>(null);
@@ -498,7 +500,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       [hiddenYouTubePlaylistsStorageKey, JSON.stringify(nextIds)],
       [youtubePreferenceRevisionStorageKey, String(revision.updatedAt)],
     ]).catch(() => {});
-  }, [hiddenYouTubePlaylistsStorageKey, storedHiddenYouTubePlaylists, youtubePreferenceRevisionStorageKey]);
+    if (googleAccessToken) {
+      const mutationRevision = revision.updatedAt;
+      const task = playlistVisibilitySyncQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const synced = await syncAccountYouTubePlaylistVisibility(
+              googleAccessToken,
+              playlistId,
+              hidden,
+              mutationRevision
+            );
+            const latestRevision = youtubePreferenceRevisionRef.current;
+            if (
+              latestRevision?.storageKey !== youtubePreferenceRevisionStorageKey ||
+              latestRevision.updatedAt !== mutationRevision
+            ) return;
+            const syncedHidden = { storageKey: hiddenYouTubePlaylistsStorageKey, ids: synced.hiddenPlaylistIds };
+            const syncedRevision = { storageKey: youtubePreferenceRevisionStorageKey, updatedAt: synced.updatedAt };
+            hiddenYouTubePlaylistsRef.current = syncedHidden;
+            youtubePreferenceRevisionRef.current = syncedRevision;
+            setStoredHiddenYouTubePlaylists(syncedHidden);
+            setStoredYouTubePreferenceRevision(syncedRevision);
+            await AsyncStorage.multiSet([
+              [hiddenYouTubePlaylistsStorageKey, JSON.stringify(synced.hiddenPlaylistIds)],
+              [youtubePreferenceRevisionStorageKey, String(synced.updatedAt)],
+            ]).catch(() => {});
+          } catch {
+            // Local visibility changes remain saved and the normal sync loop retries later.
+          }
+        });
+      playlistVisibilitySyncQueueRef.current = task.catch(() => {});
+    }
+  }, [googleAccessToken, hiddenYouTubePlaylistsStorageKey, storedHiddenYouTubePlaylists, youtubePreferenceRevisionStorageKey]);
 
   const setYouTubePlaylistSortMode = useCallback((mode: YouTubePlaylistSortMode) => {
     const safeMode: YouTubePlaylistSortMode = mode === 'random' ? 'random' : 'modified';
@@ -871,11 +906,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     const initialTimer = setTimeout(sync, 350);
-    const timer = setInterval(sync, Platform.OS !== 'web' ? 300_000 : 60_000);
+    const timer = setInterval(sync, Platform.OS !== 'web' ? 300_000 : 15_000);
+    const syncWhenVisible = () => {
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && document.visibilityState === 'visible') sync();
+    };
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', syncWhenVisible);
+    }
     return () => {
       active = false;
       clearTimeout(initialTimer);
       clearInterval(timer);
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', syncWhenVisible);
+      }
     };
   }, [
     getValidGoogleAccessToken,

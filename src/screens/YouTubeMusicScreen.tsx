@@ -6307,7 +6307,7 @@ export function YouTubeMusicScreen({
           </>
         )}
         </> : null}
-        {playlistFollowedArtistsSection}
+        {!isMobileWebFullscreen ? playlistFollowedArtistsSection : null}
       </ScrollView>
       {Platform.OS === 'web' && isMobileWebFullscreen && activeMedia ? (
         <View

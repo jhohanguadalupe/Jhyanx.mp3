@@ -147,6 +147,50 @@ export async function onRequestPost({ request, env }) {
     `).bind(account.sub, preferences.updatedAt, JSON.stringify(preferences)).run();
   }
 
+  if (input.playlistVisibility !== undefined) {
+    const change = input.playlistVisibility;
+    if (
+      !change || typeof change !== 'object' || Array.isArray(change) ||
+      typeof change.playlistId !== 'string' || !change.playlistId.trim() || change.playlistId.length > 180 ||
+      typeof change.hidden !== 'boolean'
+    ) return jsonResponse({ error: 'El cambio de visibilidad de playlist no es válido.' }, 400);
+
+    const row = await env.DB.prepare(
+      'SELECT payload, updated_at FROM youtube_preferences WHERE google_sub = ?'
+    ).bind(account.sub).first();
+    const existing = parsePreferences(row?.payload) || {
+      hiddenChannelIds: [],
+      hiddenPlaylistIds: [],
+      channelOrderIds: [],
+      playlistSortMode: 'modified',
+      updatedAt: 0,
+    };
+    const playlistId = change.playlistId.trim();
+    const hiddenPlaylistIds = change.hidden
+      ? [...new Set([...existing.hiddenPlaylistIds, playlistId])]
+      : existing.hiddenPlaylistIds.filter((id) => id !== playlistId);
+    const requestedAt = Number(change.requestedAt);
+    const updatedAt = Math.max(
+      Date.now(),
+      (Number(row?.updated_at) || existing.updatedAt) + 1,
+      Number.isFinite(requestedAt) && requestedAt > 0 ? Math.floor(requestedAt) : 0
+    );
+    const preferences = {
+      ...existing,
+      hiddenPlaylistIds,
+      updatedAt,
+    };
+    await env.DB.prepare(`
+      INSERT INTO youtube_preferences (google_sub, updated_at, payload)
+      VALUES (?, ?, ?)
+      ON CONFLICT (google_sub) DO UPDATE SET
+        updated_at = excluded.updated_at,
+        payload = excluded.payload
+      WHERE excluded.updated_at >= youtube_preferences.updated_at
+    `).bind(account.sub, updatedAt, JSON.stringify(preferences)).run();
+    response.preferences = preferences;
+  }
+
   if (input.appPreferences !== undefined) {
     const appPreferences = normalizeAppPreferences(input.appPreferences);
     if (!appPreferences) return jsonResponse({ error: 'Las preferencias de la app no son válidas.' }, 400);

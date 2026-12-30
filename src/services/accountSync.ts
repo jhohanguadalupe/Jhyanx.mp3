@@ -198,6 +198,30 @@ export async function syncAccountYouTubePreferences(
   };
 }
 
+export async function syncAccountYouTubePlaylistVisibility(
+  accessToken: string,
+  playlistId: string,
+  hidden: boolean,
+  requestedAt = Date.now()
+): Promise<YouTubePreferencesSnapshot> {
+  const result = await syncRequest<{ preferences?: YouTubePreferencesSnapshot }>(accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playlistVisibility: { playlistId, hidden, requestedAt } }),
+  });
+  const value = result.preferences;
+  if (!value || !Array.isArray(value.hiddenChannelIds) || !Array.isArray(value.hiddenPlaylistIds) || !Array.isArray(value.channelOrderIds)) {
+    throw new Error('Google devolvió unas preferencias de playlists incompletas.');
+  }
+  return {
+    hiddenChannelIds: [...new Set(value.hiddenChannelIds.filter((id) => typeof id === 'string'))],
+    hiddenPlaylistIds: [...new Set(value.hiddenPlaylistIds.filter((id) => typeof id === 'string'))],
+    channelOrderIds: [...new Set(value.channelOrderIds.filter((id) => typeof id === 'string'))],
+    playlistSortMode: value.playlistSortMode === 'random' ? 'random' : 'modified',
+    updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : 0,
+  };
+}
+
 export async function syncAccountAppPreferences<T extends object>(
   accessToken: string,
   values: T,
